@@ -25,7 +25,7 @@
 
   <Applications>
     <Application Id="App"
-      Executable="$targetnametoken$.exe"
+      Executable="mall_outbreak.exe"
       EntryPoint="MallOutbreak.App">
       <uap:VisualElements
           DisplayName="Mall Outbreak"
