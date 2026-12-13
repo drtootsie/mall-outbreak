@@ -11,6 +11,7 @@ Inspired by *Dead Rising 1*, *Dead Rising 2*, and *Off the Record*.
 ## 2. Weapons, Combo Crafting & Vehicles
 - [ ] **Anything-Is-a-Weapon Pickups:** Baseball Bat, Chainsaw, Lawnmower, Guitar, Propane Tank, Traffic Cone, Bowling Ball with durability meters.
 - [ ] **Workbench Combo Weapons:** Combine 2 items via Combo Cards (*Paddle Saw*, *Electrified Bat*, *Flaming Leafblower*, *Knife Gloves*, *Boomstick*).
+- [ ] **Weapon Evolutions (*Vampire Survivors* / *Hyrule Warriors*):** Pair maxed combo weapons with magazine books for evolved horde-clearing ultimates.
 - [ ] **Food, Blenders & Mixed Juices:** Food Court stalls + blenders crafting *Quickstep* (speed), *Spitfire* (fire breath), *Nectar* (heal + queen bees).
 - [ ] **Rideable Mall Vehicles:** Shopping Carts, Lawn Mowers, Maintenance Carts, and Slicecycle (chainsaw dirtbike).
 
