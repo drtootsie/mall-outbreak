@@ -1,0 +1,7 @@
+{
+  "name": "mall-outbreak",
+  "version": "0.1.0",
+  "dependencies": [
+    "sdl2"
+  ]
+}
