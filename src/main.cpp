@@ -10,11 +10,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     return SDL_WinRTRunApp(SDL_main, nullptr);
 }
 #endif
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <vector>
 
-struct Zombie { float x, y, hp; };
+#include "horde.hpp"
 
 int main(int argc, char* argv[]) {
     (void)argc;
@@ -38,12 +38,10 @@ int main(int argc, char* argv[]) {
     }
 
     float px = 640.0f, py = 360.0f;
-    std::vector<Zombie> horde;
-    for (int i = 0; i < 60; ++i) {
-        float ang = i * 0.4f;
-        float rad = 220.0f + (i % 5) * 45.0f;
-        horde.push_back({640.0f + std::cos(ang) * rad, 360.0f + std::sin(ang) * rad, 100.0f});
-    }
+    mall::HordeSimulation horde;
+    horde.spawn_ring(450, 640.0f, 360.0f, 180.0f, 460.0f);
+    float shove_cooldown = 0.0f;
+    float pulse_timer = 0.0f;
 
     bool running = true;
     uint64_t last = SDL_GetPerformanceCounter();
@@ -54,11 +52,21 @@ int main(int argc, char* argv[]) {
         float dt = static_cast<float>((now - last) / freq);
         if (dt > 0.05f) dt = 0.05f;
         last = now;
+        shove_cooldown = std::max(0.0f, shove_cooldown - dt);
+        pulse_timer = std::max(0.0f, pulse_timer - dt);
 
+        bool shove_requested = false;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) running = false;
             if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) running = false;
+            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_SPACE && !e.key.repeat) {
+                shove_requested = true;
+            }
+            if (e.type == SDL_CONTROLLERBUTTONDOWN &&
+                e.cbutton.button == SDL_CONTROLLER_BUTTON_A) {
+                shove_requested = true;
+            }
         }
 
         const uint8_t* keys = SDL_GetKeyboardState(nullptr);
@@ -75,27 +83,38 @@ int main(int argc, char* argv[]) {
         }
         float len = std::hypot(dx, dy);
         if (len > 1.0f) { dx /= len; dy /= len; }
-        px += dx * 270.0f * dt;
-        py += dy * 270.0f * dt;
+        const auto& bounds = horde.bounds();
+        px = std::clamp(px + dx * 270.0f * dt, bounds.min_x + 14.0f, bounds.max_x - 14.0f);
+        py = std::clamp(py + dy * 270.0f * dt, bounds.min_y + 14.0f, bounds.max_y - 14.0f);
 
-        for (auto& z : horde) {
-            float vx = px - z.x, vy = py - z.y;
-            float d = std::hypot(vx, vy);
-            if (d > 24.0f) {
-                z.x += (vx / d) * 65.0f * dt;
-                z.y += (vy / d) * 65.0f * dt;
-            }
+        if (shove_requested && shove_cooldown <= 0.0f) {
+            horde.apply_knockback(px, py, 96.0f, 440.0f, 35.0f);
+            shove_cooldown = 0.45f;
+            pulse_timer = 0.14f;
         }
+
+        horde.step(px, py, dt);
 
         SDL_SetRenderDrawColor(renderer, 24, 16, 20, 255);
         SDL_RenderClear(renderer);
 
-        SDL_Rect plaza{40, 40, 1200, 640};
+        SDL_Rect plaza{
+            static_cast<int>(bounds.min_x),
+            static_cast<int>(bounds.min_y),
+            static_cast<int>(bounds.max_x - bounds.min_x),
+            static_cast<int>(bounds.max_y - bounds.min_y)};
         SDL_SetRenderDrawColor(renderer, 42, 34, 40, 255);
         SDL_RenderFillRect(renderer, &plaza);
 
+        if (pulse_timer > 0.0f) {
+            SDL_SetRenderDrawColor(renderer, 251, 191, 36, 255);
+            SDL_Rect pulse{static_cast<int>(px - 96), static_cast<int>(py - 96), 192, 192};
+            SDL_RenderDrawRect(renderer, &pulse);
+        }
+
         SDL_SetRenderDrawColor(renderer, 110, 231, 183, 255);
-        for (const auto& z : horde) {
+        for (const auto& z : horde.zombies()) {
+            if (!z.alive()) continue;
             SDL_Rect zr{static_cast<int>(z.x - 8), static_cast<int>(z.y - 8), 16, 16};
             SDL_RenderFillRect(renderer, &zr);
         }
