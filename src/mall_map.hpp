@@ -1,6 +1,8 @@
 #pragma once
 
+#include "blenders.hpp"
 #include "horde_sim.hpp"
+#include "vehicles.hpp"
 #include "weapons.hpp"
 
 #include <array>
@@ -60,6 +62,10 @@ struct WingState {
     std::vector<ZonePortal> portals;
     std::vector<WorldWeaponPickup> pickups;
     std::vector<WorldMagazinePickup> magazines;
+    std::vector<FoodCourtStall> food_stalls;
+    std::vector<BlenderStation> blenders;
+    std::vector<WorldFoodPickup> food_pickups;
+    std::vector<WorldVehicle> vehicles;
 };
 
 /**
@@ -102,6 +108,15 @@ public:
                 WorldWeaponPickup::spawn(WeaponId::Guitar,      320.0f, 510.0f),
             };
             w.magazines.clear();
+            w.food_stalls.clear();
+            w.blenders.clear();
+            w.food_pickups = {
+                WorldFoodPickup::spawn(FoodId::OrangeJuice, 640.0f, 490.0f),
+            };
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::ShoppingCart, 380.0f, 360.0f),
+                WorldVehicle::spawn(VehicleId::ShoppingCart, 880.0f, 220.0f),
+            };
         }
 
         // 1: Food Court
@@ -127,6 +142,24 @@ public:
             };
             w.magazines = {
                 WorldMagazinePickup::spawn(MagazineId::PyroWeekly, 540.0f, 440.0f),
+            };
+            w.food_stalls = {
+                FoodCourtStall::create("JAVA HUT",    FoodId::Coffee,      220.0f, 190.0f),
+                FoodCourtStall::create("FIZZ POP",    FoodId::EnergyDrink, 380.0f, 190.0f),
+                FoodCourtStall::create("CHILI GRILL", FoodId::Burger,      540.0f, 190.0f),
+                FoodCourtStall::create("SPICE SHACK", FoodId::HotSauce,    740.0f, 190.0f),
+                FoodCourtStall::create("CITRUS BAR",  FoodId::OrangeJuice, 900.0f, 190.0f),
+                FoodCourtStall::create("HIVE STAND",  FoodId::Honeycomb,  1060.0f, 190.0f),
+            };
+            w.blenders = {
+                {360.0f, 360.0f, "BLENDER"},
+                {900.0f, 360.0f, "BLENDER"},
+            };
+            w.food_pickups = {
+                WorldFoodPickup::spawn(FoodId::ApplePie, 640.0f, 520.0f),
+            };
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::ShoppingCart, 240.0f, 520.0f),
             };
         }
 
@@ -158,6 +191,14 @@ public:
             w.magazines = {
                 WorldMagazinePickup::spawn(MagazineId::TeslaAlmanac, 520.0f, 220.0f),
             };
+            w.food_stalls.clear();
+            w.blenders.clear();
+            w.food_pickups = {
+                WorldFoodPickup::spawn(FoodId::EnergyDrink, 460.0f, 480.0f),
+            };
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::LawnMower, 720.0f, 360.0f),
+            };
         }
 
         // 3: Sporting Goods
@@ -186,6 +227,14 @@ public:
             w.magazines = {
                 WorldMagazinePickup::spawn(MagazineId::BladeDigest, 640.0f, 340.0f),
             };
+            w.food_stalls.clear();
+            w.blenders.clear();
+            w.food_pickups = {
+                WorldFoodPickup::spawn(FoodId::EnergyDrink, 860.0f, 220.0f),
+            };
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::LawnMower, 340.0f, 420.0f),
+            };
         }
 
         // 4: Toy Plaza
@@ -211,6 +260,15 @@ public:
                 WorldWeaponPickup::spawn(WeaponId::TrafficCone, 360.0f, 480.0f),
             };
             w.magazines.clear();
+            w.food_stalls.clear();
+            w.blenders.clear();
+            w.food_pickups = {
+                WorldFoodPickup::spawn(FoodId::Honeycomb, 880.0f, 480.0f),
+            };
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::Slicecycle,   640.0f, 360.0f),
+                WorldVehicle::spawn(VehicleId::ShoppingCart, 360.0f, 260.0f),
+            };
         }
 
         // 5: Security Room
@@ -239,6 +297,17 @@ public:
             w.magazines = {
                 WorldMagazinePickup::spawn(MagazineId::BallisticsGuide, 640.0f, 440.0f),
             };
+            w.food_stalls.clear();
+            w.blenders = {
+                {360.0f, 220.0f, "BLENDER"},
+            };
+            w.food_pickups = {
+                WorldFoodPickup::spawn(FoodId::Coffee,      420.0f, 380.0f),
+                WorldFoodPickup::spawn(FoodId::OrangeJuice, 520.0f, 380.0f),
+            };
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::MaintenanceCart, 860.0f, 480.0f),
+            };
         }
 
         // 6: Rooftop Helipad
@@ -259,6 +328,12 @@ public:
                 WorldWeaponPickup::spawn(WeaponId::Chainsaw,    900.0f, 500.0f),
             };
             w.magazines.clear();
+            w.food_stalls.clear();
+            w.blenders.clear();
+            w.food_pickups.clear();
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::Slicecycle, 420.0f, 370.0f),
+            };
         }
 
         // 7: Maintenance Tunnels (underground vehicle/cart hub connecting wings)
@@ -289,6 +364,14 @@ public:
             w.magazines = {
                 WorldMagazinePickup::spawn(MagazineId::EngineeringManual, 640.0f, 220.0f),
             };
+            w.food_stalls.clear();
+            w.blenders.clear();
+            w.food_pickups.clear();
+            w.vehicles = {
+                WorldVehicle::spawn(VehicleId::MaintenanceCart, 340.0f, 360.0f),
+                WorldVehicle::spawn(VehicleId::MaintenanceCart, 940.0f, 180.0f),
+                WorldVehicle::spawn(VehicleId::Slicecycle,      940.0f, 540.0f),
+            };
         }
     }
 
@@ -309,6 +392,11 @@ public:
     void update_cooldown(float dt) {
         if (portal_cooldown_ > 0.0f) {
             portal_cooldown_ = std::max(0.0f, portal_cooldown_ - dt);
+        }
+        for (WingState& w : wings_) {
+            for (FoodCourtStall& s : w.food_stalls) {
+                s.update(dt);
+            }
         }
     }
 
@@ -336,41 +424,33 @@ public:
     }
 
     WorldWeaponPickup* find_nearby_pickup(float x, float y, float max_dist = 46.0f) {
-        WingState& w = current_wing_mut();
-        WorldWeaponPickup* best = nullptr;
-        float best_d_sq = max_dist * max_dist;
-        for (WorldWeaponPickup& p : w.pickups) {
-            if (p.collected) {
-                continue;
-            }
-            const float dx = x - p.x;
-            const float dy = y - p.y;
-            const float d_sq = dx * dx + dy * dy;
-            if (d_sq <= best_d_sq) {
-                best_d_sq = d_sq;
-                best = &p;
-            }
-        }
-        return best;
+        return find_nearest(current_wing_mut().pickups, x, y, max_dist,
+                            [](const WorldWeaponPickup& p) { return !p.collected; });
     }
 
     WorldMagazinePickup* find_nearby_magazine(float x, float y, float max_dist = 46.0f) {
-        WingState& w = current_wing_mut();
-        WorldMagazinePickup* best = nullptr;
-        float best_d_sq = max_dist * max_dist;
-        for (WorldMagazinePickup& m : w.magazines) {
-            if (m.collected) {
-                continue;
-            }
-            const float dx = x - m.x;
-            const float dy = y - m.y;
-            const float d_sq = dx * dx + dy * dy;
-            if (d_sq <= best_d_sq) {
-                best_d_sq = d_sq;
-                best = &m;
-            }
-        }
-        return best;
+        return find_nearest(current_wing_mut().magazines, x, y, max_dist,
+                            [](const WorldMagazinePickup& m) { return !m.collected; });
+    }
+
+    FoodCourtStall* find_nearby_food_stall(float x, float y, float max_dist = 56.0f) {
+        return find_nearest(current_wing_mut().food_stalls, x, y, max_dist,
+                            [](const FoodCourtStall& s) { return s.has_stock(); });
+    }
+
+    const BlenderStation* find_nearby_blender(float x, float y, float max_dist = 56.0f) const {
+        return find_nearest(current_wing().blenders, x, y, max_dist,
+                            [](const BlenderStation&) { return true; });
+    }
+
+    WorldFoodPickup* find_nearby_food_pickup(float x, float y, float max_dist = 46.0f) {
+        return find_nearest(current_wing_mut().food_pickups, x, y, max_dist,
+                            [](const WorldFoodPickup& f) { return !f.collected; });
+    }
+
+    WorldVehicle* find_nearby_vehicle(float x, float y, float max_dist = 56.0f) {
+        return find_nearest(current_wing_mut().vehicles, x, y, max_dist,
+                            [](const WorldVehicle& v) { return !v.destroyed && v.durability > 0; });
     }
 
     bool is_in_maintenance_tunnels() const {
@@ -407,6 +487,26 @@ public:
     }
 
 private:
+    template <typename Container, typename Pred>
+    static auto find_nearest(Container& items, float x, float y, float max_dist, Pred&& pred)
+        -> decltype(&items[0]) {
+        decltype(&items[0]) best = nullptr;
+        float best_d_sq = max_dist * max_dist;
+        for (auto& item : items) {
+            if (!pred(item)) {
+                continue;
+            }
+            const float dx = x - item.x;
+            const float dy = y - item.y;
+            const float d_sq = dx * dx + dy * dy;
+            if (d_sq <= best_d_sq) {
+                best_d_sq = d_sq;
+                best = &item;
+            }
+        }
+        return best;
+    }
+
     std::array<WingState, kWingCount> wings_{};
     WingId current_wing_ = WingId::EntrancePlaza;
     float portal_cooldown_ = 0.0f;

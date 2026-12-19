@@ -14,10 +14,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 }
 #endif
 
+#include "blenders.hpp"
 #include "horde_sim.hpp"
 #include "mall_clock.hpp"
 #include "mall_map.hpp"
 #include "pixel_font.hpp"
+#include "vehicles.hpp"
 #include "weapons.hpp"
 
 #include <algorithm>
@@ -103,6 +105,7 @@ int main(int argc, char* argv[]) {
     const mall::WorldBounds play_bounds{40.0f, 62.0f, 1240.0f, 680.0f};
     mall::MallMap mall_map;
     mall::WeaponInventory inventory;
+    mall::FoodInventory food_inv;
     mall::HordeSim sim(play_bounds);
     sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
 
@@ -117,6 +120,8 @@ int main(int argc, char* argv[]) {
     bool prev_watch_held = false;
     bool prev_cycle_held = false;
     bool prev_weapon_cycle_held = false;
+    bool prev_food_cycle_held = false;
+    bool prev_consume_held = false;
     bool prev_resolve_held = false;
     bool prev_pause_held = false;
     float pulse_time = 0.0f;
@@ -162,6 +167,8 @@ int main(int argc, char* argv[]) {
         bool watch_held = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_TAB];
         bool cycle_held = keys[SDL_SCANCODE_Q];
         bool weapon_cycle_held = keys[SDL_SCANCODE_R];
+        bool food_cycle_held = keys[SDL_SCANCODE_C];
+        bool consume_held = keys[SDL_SCANCODE_H];
         bool resolve_held = keys[SDL_SCANCODE_F];
         bool pause_held = keys[SDL_SCANCODE_P];
 
@@ -188,6 +195,8 @@ int main(int argc, char* argv[]) {
             watch_held = watch_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y) != 0);
             cycle_held = cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0);
             weapon_cycle_held = weapon_cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0);
+            food_cycle_held = food_cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_BACK) != 0);
+            consume_held = consume_held || (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 12000);
             resolve_held = resolve_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B) != 0);
             pause_held = pause_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START) != 0);
         }
@@ -196,6 +205,8 @@ int main(int argc, char* argv[]) {
         const bool watch_pressed = watch_held && !prev_watch_held;
         const bool cycle_pressed = cycle_held && !prev_cycle_held;
         const bool weapon_cycle_pressed = weapon_cycle_held && !prev_weapon_cycle_held;
+        const bool food_cycle_pressed = food_cycle_held && !prev_food_cycle_held;
+        const bool consume_pressed = consume_held && !prev_consume_held;
         const bool resolve_pressed = resolve_held && !prev_resolve_held;
         const bool pause_pressed = pause_held && !prev_pause_held;
 
@@ -203,6 +214,8 @@ int main(int argc, char* argv[]) {
         prev_watch_held = watch_held;
         prev_cycle_held = cycle_held;
         prev_weapon_cycle_held = weapon_cycle_held;
+        prev_food_cycle_held = food_cycle_held;
+        prev_consume_held = consume_held;
         prev_resolve_held = resolve_held;
         prev_pause_held = pause_held;
 
@@ -220,6 +233,21 @@ int main(int argc, char* argv[]) {
         }
         if (weapon_cycle_pressed) {
             inventory.cycle(1);
+        }
+        if (food_cycle_pressed) {
+            food_inv.cycle(1);
+        }
+        if (consume_pressed && !clock.is_paused()) {
+            if (const auto item = food_inv.consume_active()) {
+                if (item->is_juice) {
+                    sim.drink_juice(item->juice);
+                    status_toast = std::string("DRANK ") + mall::get_juice_def(item->juice).name + "!";
+                } else {
+                    sim.consume_food(item->food);
+                    status_toast = std::string("ATE ") + mall::get_food_def(item->food).name + "!";
+                }
+                status_toast_timer = 2.2f;
+            }
         }
 
         if (!clock.is_paused()) {
@@ -240,12 +268,17 @@ int main(int argc, char* argv[]) {
             const std::size_t prev_kills = sim.kills();
             sim.step(dt, input);
             const int gained_kills = static_cast<int>(sim.kills() - prev_kills);
-            if (gained_kills > 0 && inventory.record_equipped_kills(gained_kills)) {
+            if (!sim.is_mounted() && gained_kills > 0 && inventory.record_equipped_kills(gained_kills)) {
                 status_toast = std::string(eq_def.name) + " MAXED! READY TO EVOLVE!";
                 status_toast_timer = 2.5f;
             }
 
-            if (sim.last_melee_hits() > 0) {
+            if (sim.last_vehicle_broke()) {
+                status_toast = "VEHICLE WRECKED!";
+                status_toast_timer = 2.2f;
+            }
+
+            if (!sim.is_mounted() && sim.last_melee_hits() > 0) {
                 const std::string broken_name = eq_def.name;
                 if (inventory.consume_equipped_durability(1)) {
                     status_toast = broken_name + " BROKE!";
@@ -281,6 +314,11 @@ int main(int argc, char* argv[]) {
         const bool near_workbench = mall_map.is_near_workbench(sim.survivor().x, sim.survivor().y);
         const auto evolve_pair = near_workbench ? inventory.find_evolvable_pair() : std::nullopt;
         const auto craft_pair = near_workbench ? inventory.find_craftable_pair() : std::nullopt;
+        const mall::BlenderStation* near_blender = mall_map.find_nearby_blender(sim.survivor().x, sim.survivor().y);
+        const auto blend_pair = near_blender ? food_inv.find_blendable_pair() : std::nullopt;
+        mall::FoodCourtStall* near_stall = mall_map.find_nearby_food_stall(sim.survivor().x, sim.survivor().y);
+        mall::WorldFoodPickup* near_food = mall_map.find_nearby_food_pickup(sim.survivor().x, sim.survivor().y);
+        mall::WorldVehicle* near_vehicle = (!sim.is_mounted()) ? mall_map.find_nearby_vehicle(sim.survivor().x, sim.survivor().y) : nullptr;
         mall::WorldMagazinePickup* near_magazine = mall_map.find_nearby_magazine(sim.survivor().x, sim.survivor().y);
         mall::WorldWeaponPickup* near_pickup = mall_map.find_nearby_pickup(sim.survivor().x, sim.survivor().y);
         const mall::ZonePortal* near_portal = mall_map.find_nearby_portal(sim.survivor().x, sim.survivor().y, 14.0f);
@@ -288,10 +326,22 @@ int main(int argc, char* argv[]) {
         std::string interact_prompt;
         if (near_case_beacon) {
             interact_prompt = "[B] RESOLVE CASE";
+        } else if (sim.is_mounted()) {
+            interact_prompt = std::string("[B] DISMOUNT ") + mall::get_vehicle_def(sim.mounted_vehicle()->id).name;
         } else if (evolve_pair.has_value()) {
             interact_prompt = std::string("[B] EVOLVE ") + evolve_pair->recipe.title;
         } else if (craft_pair.has_value()) {
             interact_prompt = std::string("[B] CRAFT ") + craft_pair->recipe.card_name;
+        } else if (blend_pair.has_value()) {
+            interact_prompt = std::string("[B] BLEND ") + blend_pair->recipe.name;
+        } else if (near_blender) {
+            interact_prompt = "BLENDER: NEED 2 FOODS";
+        } else if (near_stall) {
+            interact_prompt = std::string("[B] TAKE ") + mall::get_food_def(near_stall->food).name;
+        } else if (near_food) {
+            interact_prompt = std::string("[B] PICK UP ") + mall::get_food_def(near_food->id).name;
+        } else if (near_vehicle) {
+            interact_prompt = std::string("[B] RIDE ") + mall::get_vehicle_def(near_vehicle->id).name;
         } else if (near_magazine) {
             interact_prompt = std::string("[B] READ ") + mall::get_magazine_def(near_magazine->id).name;
         } else if (near_pickup) {
@@ -312,6 +362,14 @@ int main(int argc, char* argv[]) {
                 active_case = cases.selected_case();
                 status_toast = "CASE RESOLVED!";
                 status_toast_timer = 2.0f;
+            } else if (sim.is_mounted()) {
+                if (const auto parked = sim.dismount_vehicle()) {
+                    if (!parked->destroyed) {
+                        mall_map.current_wing_mut().vehicles.push_back(*parked);
+                    }
+                    status_toast = std::string("DISMOUNTED ") + mall::get_vehicle_def(parked->id).name;
+                    status_toast_timer = 1.8f;
+                }
             } else if (evolve_pair.has_value()) {
                 if (const auto evolved = inventory.evolve_at_workbench()) {
                     status_toast = std::string("EVOLVED ") + mall::get_weapon_def(*evolved).name + "!";
@@ -321,6 +379,46 @@ int main(int argc, char* argv[]) {
                 if (const auto crafted = inventory.craft_at_workbench()) {
                     status_toast = std::string("CRAFTED ") + mall::get_weapon_def(*crafted).name + "!";
                     status_toast_timer = 2.5f;
+                }
+            } else if (blend_pair.has_value()) {
+                if (const auto juice = food_inv.blend_at_blender()) {
+                    status_toast = std::string("BLENDED ") + mall::get_juice_def(*juice).name + "!";
+                    status_toast_timer = 2.5f;
+                }
+            } else if (near_stall) {
+                if (!food_inv.is_full()) {
+                    if (const auto taken = near_stall->take_one()) {
+                        food_inv.add_food(*taken);
+                        status_toast = std::string("TOOK ") + mall::get_food_def(*taken).name;
+                        status_toast_timer = 2.0f;
+                    }
+                } else if (sim.survivor().hp < sim.survivor().max_hp) {
+                    if (const auto taken = near_stall->take_one()) {
+                        sim.consume_food(*taken);
+                        status_toast = std::string("ATE ") + mall::get_food_def(*taken).name;
+                        status_toast_timer = 2.0f;
+                    }
+                } else {
+                    status_toast = "FOOD BELT FULL! [LT] EAT";
+                    status_toast_timer = 2.0f;
+                }
+            } else if (near_food) {
+                if (food_inv.add_food(near_food->id)) {
+                    near_food->collected = true;
+                    status_toast = std::string("FOOD: ") + mall::get_food_def(near_food->id).name;
+                    status_toast_timer = 2.0f;
+                } else {
+                    sim.consume_food(near_food->id);
+                    near_food->collected = true;
+                    status_toast = std::string("ATE ") + mall::get_food_def(near_food->id).name;
+                    status_toast_timer = 2.0f;
+                }
+            } else if (near_vehicle) {
+                if (sim.mount_vehicle(near_vehicle->id, near_vehicle->durability, near_vehicle->max_durability)) {
+                    const mall::VehicleId vid = near_vehicle->id;
+                    near_vehicle->destroyed = true;
+                    status_toast = std::string("RIDING ") + mall::get_vehicle_def(vid).name + "!";
+                    status_toast_timer = 2.2f;
                 }
             } else if (near_magazine) {
                 if (inventory.add_magazine(near_magazine->id)) {
@@ -486,6 +584,118 @@ int main(int argc, char* argv[]) {
                       SDL_Color{233, 213, 255, 255});
         }
 
+        // Food Court Stalls
+        for (const mall::FoodCourtStall& st : wing.food_stalls) {
+            const mall::FoodDef& fdef = mall::get_food_def(st.food);
+            SDL_Rect counter{
+                static_cast<int>(st.x) - 28,
+                static_cast<int>(st.y) - 14,
+                56,
+                28
+            };
+            SDL_SetRenderDrawColor(renderer, 51, 65, 85, 255);
+            SDL_RenderFillRect(renderer, &counter);
+            SDL_SetRenderDrawColor(renderer, fdef.color.r, fdef.color.g, fdef.color.b, 255);
+            SDL_RenderDrawRect(renderer, &counter);
+            SDL_Rect awning{
+                static_cast<int>(st.x) - 28,
+                static_cast<int>(st.y) - 14,
+                56,
+                7
+            };
+            SDL_RenderFillRect(renderer, &awning);
+            draw_text(renderer,
+                      static_cast<int>(st.x) - 32,
+                      static_cast<int>(st.y) - 26,
+                      1,
+                      st.name,
+                      SDL_Color{fdef.color.r, fdef.color.g, fdef.color.b, 255});
+            char stock_buf[24];
+            std::snprintf(stock_buf, sizeof(stock_buf), "%s %d", fdef.name, st.stock);
+            draw_text(renderer,
+                      static_cast<int>(st.x) - 34,
+                      static_cast<int>(st.y) + 18,
+                      1,
+                      stock_buf,
+                      SDL_Color{226, 232, 240, 255});
+        }
+
+        // Blender Stations
+        for (const mall::BlenderStation& bl : wing.blenders) {
+            SDL_Rect base{
+                static_cast<int>(bl.x) - 14,
+                static_cast<int>(bl.y) - 14,
+                28,
+                28
+            };
+            SDL_SetRenderDrawColor(renderer, 14, 116, 144, 255);
+            SDL_RenderFillRect(renderer, &base);
+            SDL_SetRenderDrawColor(renderer, 103, 232, 249, 255);
+            SDL_RenderDrawRect(renderer, &base);
+            draw_text(renderer,
+                      static_cast<int>(bl.x) - 22,
+                      static_cast<int>(bl.y) - 26,
+                      1,
+                      bl.label,
+                      SDL_Color{103, 232, 249, 255});
+        }
+
+        // World Food Pickups
+        for (const mall::WorldFoodPickup& fp : wing.food_pickups) {
+            if (fp.collected) {
+                continue;
+            }
+            const mall::FoodDef& fdef = mall::get_food_def(fp.id);
+            SDL_Rect frect{
+                static_cast<int>(fp.x) - 8,
+                static_cast<int>(fp.y) - 8,
+                16,
+                16
+            };
+            SDL_SetRenderDrawColor(renderer, fdef.color.r, fdef.color.g, fdef.color.b, 255);
+            SDL_RenderFillRect(renderer, &frect);
+            SDL_SetRenderDrawColor(renderer, 254, 249, 195, 255);
+            SDL_RenderDrawRect(renderer, &frect);
+            draw_text(renderer,
+                      static_cast<int>(fp.x) - 28,
+                      static_cast<int>(fp.y) + 12,
+                      1,
+                      fdef.name,
+                      SDL_Color{254, 249, 195, 255});
+        }
+
+        // Parked Rideable Mall Vehicles
+        for (const mall::WorldVehicle& v : wing.vehicles) {
+            if (v.destroyed || v.durability <= 0) {
+                continue;
+            }
+            const mall::VehicleDef& vdef = mall::get_vehicle_def(v.id);
+            const int vr = static_cast<int>(vdef.radius);
+            SDL_Rect vrect{
+                static_cast<int>(v.x) - vr,
+                static_cast<int>(v.y) - vr + 4,
+                vr * 2,
+                vr * 2 - 8
+            };
+            SDL_SetRenderDrawColor(renderer, vdef.color.r, vdef.color.g, vdef.color.b, 255);
+            SDL_RenderFillRect(renderer, &vrect);
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+            SDL_RenderDrawRect(renderer, &vrect);
+            if (vdef.has_side_blades) {
+                SDL_SetRenderDrawColor(renderer, 253, 224, 71, 255);
+                SDL_Rect blade_top{static_cast<int>(v.x) - vr - 4, static_cast<int>(v.y) - vr, 8, 6};
+                SDL_Rect blade_bot{static_cast<int>(v.x) - vr - 4, static_cast<int>(v.y) + vr - 6, 8, 6};
+                SDL_RenderFillRect(renderer, &blade_top);
+                SDL_RenderFillRect(renderer, &blade_bot);
+            }
+            draw_text(renderer,
+                      static_cast<int>(v.x) - 34,
+                      static_cast<int>(v.y) + vr + 4,
+                      1,
+                      vdef.name,
+                      SDL_Color{vdef.color.r, vdef.color.g, vdef.color.b, 255});
+        }
+
         // Active Case File Waypoint Beacon (when in matching wing)
         if (case_in_wing) {
             const int pulse = 18 + static_cast<int>(std::sin(pulse_time * 5.0f) * 5.0f);
@@ -540,10 +750,22 @@ int main(int argc, char* argv[]) {
         }
 
         const mall::Survivor& s = sim.survivor();
+        if (sim.juice_buffs().fire_breath_visual_timer > 0.0f) {
+            const float base_ang = std::atan2(s.facing_y, s.facing_x);
+            for (int step = -4; step <= 4; ++step) {
+                const float a = base_ang + static_cast<float>(step) * 0.16f;
+                const int ex = static_cast<int>(s.x + std::cos(a) * 195.0f);
+                const int ey = static_cast<int>(s.y + std::sin(a) * 195.0f);
+                SDL_SetRenderDrawColor(renderer, (step % 2 == 0) ? 249 : 253, (step % 2 == 0) ? 115 : 224, 22, 255);
+                SDL_RenderDrawLine(renderer, static_cast<int>(s.x), static_cast<int>(s.y), ex, ey);
+            }
+        }
         if (s.melee_swing_timer > 0.0f) {
             const mall::WeaponDef& eq_def = inventory.equipped_def();
             SDL_SetRenderDrawColor(renderer, eq_def.color.r, eq_def.color.g, eq_def.color.b, 255);
-            const float range = sim.melee_profile().range;
+            const float range = sim.is_mounted()
+                                    ? (mall::get_vehicle_def(sim.mounted_vehicle()->id).radius + 44.0f)
+                                    : sim.melee_profile().range;
             const float base_ang = std::atan2(s.facing_y, s.facing_x);
             for (int step = -3; step <= 3; ++step) {
                 const float a = base_ang + static_cast<float>(step) * 0.28f;
@@ -553,15 +775,49 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        const int p_half = static_cast<int>(s.radius);
-        SDL_Rect pr{
-            static_cast<int>(s.x) - p_half,
-            static_cast<int>(s.y) - p_half,
-            p_half * 2,
-            p_half * 2
-        };
-        SDL_SetRenderDrawColor(renderer, 251, 146, 60, 255);
-        SDL_RenderFillRect(renderer, &pr);
+        if (sim.is_mounted()) {
+            const mall::VehicleDef& vdef = mall::get_vehicle_def(sim.mounted_vehicle()->id);
+            const int vr = static_cast<int>(vdef.radius);
+            SDL_Rect chassis{
+                static_cast<int>(s.x) - vr,
+                static_cast<int>(s.y) - vr + 3,
+                vr * 2,
+                vr * 2 - 6
+            };
+            SDL_SetRenderDrawColor(renderer, vdef.color.r, vdef.color.g, vdef.color.b, 255);
+            SDL_RenderFillRect(renderer, &chassis);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_RenderDrawRect(renderer, &chassis);
+            if (vdef.has_side_blades) {
+                SDL_SetRenderDrawColor(renderer, 253, 224, 71, 255);
+                SDL_Rect blade_l{static_cast<int>(s.x) - vr - 5, static_cast<int>(s.y) - 5, 10, 10};
+                SDL_Rect blade_r{static_cast<int>(s.x) + vr - 5, static_cast<int>(s.y) - 5, 10, 10};
+                SDL_RenderFillRect(renderer, &blade_l);
+                SDL_RenderFillRect(renderer, &blade_r);
+            }
+            SDL_Rect rider{static_cast<int>(s.x) - 8, static_cast<int>(s.y) - 8, 16, 16};
+            SDL_SetRenderDrawColor(renderer, 251, 146, 60, 255);
+            SDL_RenderFillRect(renderer, &rider);
+        } else {
+            const int p_half = static_cast<int>(s.radius);
+            SDL_Rect pr{
+                static_cast<int>(s.x) - p_half,
+                static_cast<int>(s.y) - p_half,
+                p_half * 2,
+                p_half * 2
+            };
+            SDL_SetRenderDrawColor(renderer, sim.has_quickstep() ? 56 : 251, sim.has_quickstep() ? 189 : 146, sim.has_quickstep() ? 248 : 60, 255);
+            SDL_RenderFillRect(renderer, &pr);
+        }
+
+        // Nectar Queen Bees
+        for (const mall::HordeSim::QueenBee& bee : sim.queen_bees()) {
+            SDL_Rect brect{static_cast<int>(bee.x) - 4, static_cast<int>(bee.y) - 4, 8, 8};
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderFillRect(renderer, &brect);
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+            SDL_RenderDrawRect(renderer, &brect);
+        }
 
         // Facing indicator
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
@@ -600,32 +856,54 @@ int main(int argc, char* argv[]) {
                       sim.kills());
         draw_text(renderer, 420, 14, 2, stats_buf, SDL_Color{226, 232, 240, 255});
 
-        // Equipped Weapon + Durability & Evolution Mastery Meter
-        const mall::WeaponInstance eq = inventory.equipped();
-        const mall::WeaponDef& eq_def = mall::get_weapon_def(eq.id);
-        char wpn_buf[80];
-        if (eq.is_infinite()) {
-            std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [INF]", eq_def.name);
-        } else if (eq_def.is_combo && !eq_def.is_evolved && eq_def.max_mastery_kills > 0) {
-            if (eq.is_maxed_combo()) {
-                std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d] MAX",
-                              eq_def.name, eq.durability, eq.max_durability);
-            } else {
-                std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d] %d/%dK",
-                              eq_def.name, eq.durability, eq.max_durability,
-                              eq.mastery_kills, eq_def.max_mastery_kills);
-            }
-        } else {
-            std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d]",
-                          eq_def.name, eq.durability, eq.max_durability);
-        }
+        // Equipped Weapon / Mounted Vehicle + Held Food/Juice + Active Buffs
+        char wpn_buf[96];
         SDL_Color wpn_col{56, 189, 248, 255};
-        if (eq_def.is_evolved) {
-            wpn_col = SDL_Color{217, 70, 239, 255};
-        } else if (eq_def.is_combo) {
-            wpn_col = SDL_Color{250, 204, 21, 255};
+        if (sim.is_mounted()) {
+            const auto& mv = *sim.mounted_vehicle();
+            const mall::VehicleDef& vdef = mall::get_vehicle_def(mv.id);
+            std::snprintf(wpn_buf, sizeof(wpn_buf), "RIDE: %s [%d/%d]",
+                          vdef.name, mv.durability, mv.max_durability);
+            wpn_col = SDL_Color{vdef.color.r, vdef.color.g, vdef.color.b, 255};
+        } else {
+            const mall::WeaponInstance eq = inventory.equipped();
+            const mall::WeaponDef& eq_def = mall::get_weapon_def(eq.id);
+            if (eq.is_infinite()) {
+                std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [INF]", eq_def.name);
+            } else if (eq_def.is_combo && !eq_def.is_evolved && eq_def.max_mastery_kills > 0) {
+                if (eq.is_maxed_combo()) {
+                    std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d] MAX",
+                                  eq_def.name, eq.durability, eq.max_durability);
+                } else {
+                    std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d] %d/%dK",
+                                  eq_def.name, eq.durability, eq.max_durability,
+                                  eq.mastery_kills, eq_def.max_mastery_kills);
+                }
+            } else {
+                std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d]",
+                              eq_def.name, eq.durability, eq.max_durability);
+            }
+            if (eq_def.is_evolved) {
+                wpn_col = SDL_Color{217, 70, 239, 255};
+            } else if (eq_def.is_combo) {
+                wpn_col = SDL_Color{250, 204, 21, 255};
+            }
         }
         draw_text(renderer, 420, 34, 2, wpn_buf, wpn_col);
+
+        // Held Food / Juice & Active Juice Buffs badge below top HUD
+        if (!food_inv.empty() || sim.has_quickstep() || sim.has_spitfire() || sim.has_nectar()) {
+            char belt_buf[128];
+            const auto active_food = food_inv.active_item();
+            std::snprintf(
+                belt_buf, sizeof(belt_buf), "BELT[%zu]: %s%s%s%s",
+                food_inv.slots().size(),
+                active_food ? active_food->name() : "EMPTY",
+                sim.has_quickstep() ? " [QS]" : "",
+                sim.has_spitfire() ? " [SF]" : "",
+                sim.has_nectar() ? " [NEC]" : "");
+            draw_text(renderer, 48, 66, 2, belt_buf, SDL_Color{103, 232, 249, 255});
+        }
 
         // Active Case Summary on Top Right
         if (active_case) {
@@ -690,7 +968,7 @@ int main(int argc, char* argv[]) {
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
         SDL_RenderFillRect(renderer, &bot_hud);
         draw_text(renderer, 54, 692, 2,
-                  "[A/X/RT] MELEE  [RB] WPN  [B] INTERACT/CRAFT  [LB] CASE  [Y] WATCH  [START] PAUSE",
+                  "[A/X/RT] ATK [B] ACT/RIDE [LT] DRINK [RB] WPN [BACK] FOOD [LB] CASE [Y] WATCH",
                   SDL_Color{148, 163, 184, 255});
 
         SDL_RenderPresent(renderer);

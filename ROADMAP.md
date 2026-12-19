@@ -12,8 +12,8 @@ Inspired by *Dead Rising 1*, *Dead Rising 2*, and *Off the Record*.
 - [x] **Anything-Is-a-Weapon Pickups:** Baseball Bat, Chainsaw, Lawnmower, Guitar, Propane Tank, Traffic Cone, Bowling Ball with durability meters.
 - [x] **Workbench Combo Weapons:** Combine 2 items via Combo Cards (*Paddle Saw*, *Electrified Bat*, *Flaming Leafblower*, *Knife Gloves*, *Boomstick*).
 - [x] **Weapon Evolutions (*Vampire Survivors* / *Hyrule Warriors*):** Pair maxed combo weapons with magazine books for evolved horde-clearing ultimates.
-- [ ] **Food, Blenders & Mixed Juices:** Food Court stalls + blenders crafting *Quickstep* (speed), *Spitfire* (fire breath), *Nectar* (heal + queen bees).
-- [ ] **Rideable Mall Vehicles:** Shopping Carts, Lawn Mowers, Maintenance Carts, and Slicecycle (chainsaw dirtbike).
+- [x] **Food, Blenders & Mixed Juices:** Food Court stalls + blenders crafting *Quickstep* (speed), *Spitfire* (fire breath), *Nectar* (heal + queen bees).
+- [x] **Rideable Mall Vehicles:** Shopping Carts, Lawn Mowers, Maintenance Carts, and Slicecycle (chainsaw dirtbike).
 
 ## 3. Survivors, Psychopaths & Story Scoops
 - [ ] **Timed Scoop & Radio Call System:** Dynamic Otis-style radio alerts for optional rescues and main case files.
