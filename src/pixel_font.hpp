@@ -16,6 +16,10 @@ inline const uint8_t* glyph_5x7(char raw_ch) {
     static constexpr uint8_t LBRK[7]  = {14, 8, 8, 8, 8, 8, 14};
     static constexpr uint8_t RBRK[7]  = {14, 2, 2, 2, 2, 2, 14};
     static constexpr uint8_t EXCL[7]  = {4, 4, 4, 4, 4, 0, 4};
+    static constexpr uint8_t PLUS[7]  = {0, 4, 4, 31, 4, 4, 0};
+    static constexpr uint8_t APOS[7]  = {4, 4, 8, 0, 0, 0, 0};
+    static constexpr uint8_t COMMA[7] = {0, 0, 0, 0, 4, 4, 8};
+    static constexpr uint8_t QUEST[7] = {14, 17, 1, 2, 4, 0, 4};
 
     static constexpr uint8_t DIGITS[10][7] = {
         {14, 17, 19, 21, 25, 17, 14}, // 0
@@ -69,6 +73,10 @@ inline const uint8_t* glyph_5x7(char raw_ch) {
         case '[': return LBRK;
         case ']': return RBRK;
         case '!': return EXCL;
+        case '+': return PLUS;
+        case '\'': return APOS;
+        case ',': return COMMA;
+        case '?': return QUEST;
         default:  return SPACE;
     }
 }

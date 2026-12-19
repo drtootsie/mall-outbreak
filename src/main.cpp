@@ -19,6 +19,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include "mall_clock.hpp"
 #include "mall_map.hpp"
 #include "pixel_font.hpp"
+#include "scoops.hpp"
+#include "survivors.hpp"
 #include "vehicles.hpp"
 #include "weapons.hpp"
 
@@ -114,8 +116,19 @@ int main(int argc, char* argv[]) {
     cases.load_default_72h_cases();
     cases.update(clock.elapsed_hours());
 
+    mall::ScoopManager scoops;
+    scoops.load_default_72h_scoops();
+    scoops.update(clock.elapsed_hours());
+
+    mall::EscortManager escorts;
+    escorts.sync_with_scoops(scoops);
+
+    mall::OtisRadio radio;
+    radio.sync_with_world(clock.elapsed_hours(), cases, scoops);
+
     bool running = true;
     bool show_watch = false;
+    bool track_scoop_objective = false;
     bool prev_melee_held = false;
     bool prev_watch_held = false;
     bool prev_cycle_held = false;
@@ -226,10 +239,31 @@ int main(int argc, char* argv[]) {
             clock.toggle_paused();
         }
         if (watch_pressed) {
+            if (radio.state() == mall::RadioState::Ringing ||
+                radio.state() == mall::RadioState::Transmitting) {
+                radio.answer_or_acknowledge();
+            }
             show_watch = !show_watch;
         }
         if (cycle_pressed) {
-            cases.cycle_selected_case(1);
+            const bool has_case = cases.selected_case() != nullptr;
+            const bool has_scoop = scoops.selected_scoop() != nullptr;
+            if (track_scoop_objective && has_scoop) {
+                const int prev_id = scoops.selected_scoop_id();
+                scoops.cycle_selected_scoop(1);
+                if (has_case && scoops.selected_scoop_id() == prev_id) {
+                    track_scoop_objective = false;
+                }
+            } else if (has_case) {
+                const int prev_id = cases.selected_case_id();
+                cases.cycle_selected_case(1);
+                if (has_scoop && cases.selected_case_id() == prev_id) {
+                    track_scoop_objective = true;
+                }
+            } else if (has_scoop) {
+                track_scoop_objective = true;
+                scoops.cycle_selected_scoop(1);
+            }
         }
         if (weapon_cycle_pressed) {
             inventory.cycle(1);
@@ -253,8 +287,13 @@ int main(int argc, char* argv[]) {
         if (!clock.is_paused()) {
             clock.step(dt);
             cases.update(clock.elapsed_hours());
+            scoops.update(clock.elapsed_hours());
+            escorts.sync_with_scoops(scoops);
+            radio.sync_with_world(clock.elapsed_hours(), cases, scoops);
+            radio.step(dt);
             mall_map.update_cooldown(dt);
             sim.set_night_mode(clock.is_night());
+            sim.set_carrying_survivor(escorts.is_carrying());
 
             const mall::WeaponDef& eq_def = inventory.equipped_def();
             sim.set_melee_profile({
@@ -265,12 +304,17 @@ int main(int argc, char* argv[]) {
                 eq_def.cooldown
             });
 
+            const float prev_player_hp = sim.survivor().hp;
             const std::size_t prev_kills = sim.kills();
             sim.step(dt, input);
             const int gained_kills = static_cast<int>(sim.kills() - prev_kills);
             if (!sim.is_mounted() && gained_kills > 0 && inventory.record_equipped_kills(gained_kills)) {
                 status_toast = std::string(eq_def.name) + " MAXED! READY TO EVOLVE!";
                 status_toast_timer = 2.5f;
+            }
+            if (sim.survivor().hp < prev_player_hp && radio.interrupt_call()) {
+                status_toast = "OTIS CUT OFF! CALLING BACK...";
+                status_toast_timer = 2.0f;
             }
 
             if (sim.last_vehicle_broke()) {
@@ -289,20 +333,61 @@ int main(int argc, char* argv[]) {
             // Auto-transition when walking onto a wing portal.
             if (mall_map.try_transition(sim.survivor_mut().x, sim.survivor_mut().y, false)) {
                 sim.clear_zombies();
-                sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+                if (mall_map.current_wing().target_horde_size > 0) {
+                    sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+                }
+                escorts.on_player_wing_transition(
+                    mall_map.current_wing_id(), sim.survivor().x, sim.survivor().y, play_bounds);
                 status_toast = std::string("ENTERED ") + mall_map.current_wing().name;
                 status_toast_timer = 2.0f;
             }
 
-            // Keep horde density scaled to the current wing.
+            const mall::EscortStepEvents escort_events = escorts.step(dt, mall_map, sim, &scoops);
+            if (escort_events.pp_awarded > 0) {
+                cases.add_bonus_pp(escort_events.pp_awarded);
+                radio.push_call(mall::RadioCall{
+                    0,
+                    "OTIS",
+                    "SAFE HOUSE",
+                    "SURVIVOR RESCUED",
+                    "SECURITY ROOM",
+                    "GREAT WORK! ESCORT SAFE! +" + std::to_string(escort_events.pp_awarded) + " PP!",
+                    mall::RadioUrgency::SafeHouse,
+                    -1,
+                    -1,
+                    4.5f
+                });
+                status_toast = "SAFE HOUSE RESCUE! +" + std::to_string(escort_events.pp_awarded) + " PP!";
+                status_toast_timer = 3.0f;
+            } else if (!escort_events.died_ids.empty()) {
+                status_toast = "A SURVIVOR DIED!";
+                status_toast_timer = 2.5f;
+            } else if (!escort_events.became_injured_ids.empty()) {
+                status_toast = "SURVIVOR INJURED! [B] CARRY!";
+                status_toast_timer = 2.5f;
+            } else if (!escort_events.broken_weapon_names.empty()) {
+                status_toast = "ALLY " + escort_events.broken_weapon_names.front() + " BROKE!";
+                status_toast_timer = 2.0f;
+            }
+
+            // Keep horde density scaled to the current wing (Security Room Safe House stays zombie-free).
             const int target_horde = mall_map.current_wing().target_horde_size;
-            const std::size_t min_horde = static_cast<std::size_t>(std::max(30, (target_horde * 2) / 3));
-            if (sim.zombies().size() < min_horde) {
-                sim.spawn_ring(std::max(40, target_horde / 3), 300.0f, 30.0f, 100.0f);
+            if (target_horde > 0) {
+                const std::size_t min_horde = static_cast<std::size_t>(std::max(30, (target_horde * 2) / 3));
+                if (sim.zombies().size() < min_horde) {
+                    sim.spawn_ring(std::max(40, target_horde / 3), 300.0f, 30.0f, 100.0f);
+                }
             }
         }
 
         const mall::CaseFile* active_case = cases.selected_case();
+        const mall::RescueScoop* active_scoop = scoops.selected_scoop();
+        if (!active_case && active_scoop) {
+            track_scoop_objective = true;
+        } else if (!active_scoop) {
+            track_scoop_objective = false;
+        }
+
         const bool case_in_wing = active_case && mall_map.location_matches_current_wing(active_case->location);
         bool near_case_beacon = false;
         if (case_in_wing) {
@@ -318,7 +403,15 @@ int main(int argc, char* argv[]) {
         const auto blend_pair = near_blender ? food_inv.find_blendable_pair() : std::nullopt;
         mall::FoodCourtStall* near_stall = mall_map.find_nearby_food_stall(sim.survivor().x, sim.survivor().y);
         mall::WorldFoodPickup* near_food = mall_map.find_nearby_food_pickup(sim.survivor().x, sim.survivor().y);
-        mall::WorldVehicle* near_vehicle = (!sim.is_mounted()) ? mall_map.find_nearby_vehicle(sim.survivor().x, sim.survivor().y) : nullptr;
+        mall::EscortSurvivor* near_recruit = escorts.find_nearby_recruitable(
+            mall_map.current_wing_id(), sim.survivor().x, sim.survivor().y);
+        mall::EscortSurvivor* near_weapon_target = escorts.find_nearby_weapon_recipient(
+            mall_map.current_wing_id(), sim.survivor().x, sim.survivor().y);
+        const bool carrying_survivor = escorts.is_carrying();
+        const bool holding_real_weapon = !inventory.empty();
+        mall::WorldVehicle* near_vehicle = (!sim.is_mounted() && !carrying_survivor)
+                                               ? mall_map.find_nearby_vehicle(sim.survivor().x, sim.survivor().y)
+                                               : nullptr;
         mall::WorldMagazinePickup* near_magazine = mall_map.find_nearby_magazine(sim.survivor().x, sim.survivor().y);
         mall::WorldWeaponPickup* near_pickup = mall_map.find_nearby_pickup(sim.survivor().x, sim.survivor().y);
         const mall::ZonePortal* near_portal = mall_map.find_nearby_portal(sim.survivor().x, sim.survivor().y, 14.0f);
@@ -328,6 +421,14 @@ int main(int argc, char* argv[]) {
             interact_prompt = "[B] RESOLVE CASE";
         } else if (sim.is_mounted()) {
             interact_prompt = std::string("[B] DISMOUNT ") + mall::get_vehicle_def(sim.mounted_vehicle()->id).name;
+        } else if (near_recruit) {
+            if (near_recruit->injured) {
+                interact_prompt = carrying_survivor
+                                      ? "ALREADY CARRYING!"
+                                      : (std::string("[B] CARRY ") + near_recruit->name);
+            } else {
+                interact_prompt = std::string("[B] ESCORT ") + near_recruit->name;
+            }
         } else if (evolve_pair.has_value()) {
             interact_prompt = std::string("[B] EVOLVE ") + evolve_pair->recipe.title;
         } else if (craft_pair.has_value()) {
@@ -346,6 +447,8 @@ int main(int argc, char* argv[]) {
             interact_prompt = std::string("[B] READ ") + mall::get_magazine_def(near_magazine->id).name;
         } else if (near_pickup) {
             interact_prompt = std::string("[B] PICK UP ") + mall::get_weapon_def(near_pickup->id).name;
+        } else if (near_weapon_target && holding_real_weapon) {
+            interact_prompt = std::string("[B] GIVE ") + inventory.equipped_def().name + " TO " + near_weapon_target->name;
         } else if (near_portal) {
             const char* verb = "ENTER ";
             if (near_portal->kind == mall::PortalKind::MaintenanceTunnel) {
@@ -354,6 +457,8 @@ int main(int argc, char* argv[]) {
                 verb = "SHORTCUT ";
             }
             interact_prompt = std::string("[B] ") + verb + near_portal->label;
+        } else if (carrying_survivor) {
+            interact_prompt = std::string("[B] SET DOWN ") + escorts.carried_survivor()->name;
         }
 
         if (resolve_pressed) {
@@ -369,6 +474,17 @@ int main(int argc, char* argv[]) {
                     }
                     status_toast = std::string("DISMOUNTED ") + mall::get_vehicle_def(parked->id).name;
                     status_toast_timer = 1.8f;
+                }
+            } else if (near_recruit) {
+                const std::string sname = near_recruit->name;
+                const bool was_injured = near_recruit->injured;
+                if (escorts.recruit_or_carry(near_recruit->id, sim.survivor().x, sim.survivor().y, &scoops)) {
+                    sim.set_carrying_survivor(escorts.is_carrying());
+                    status_toast = (was_injured ? "CARRYING " : "ESCORTING ") + sname + " TO SECURITY!";
+                    status_toast_timer = 2.5f;
+                } else {
+                    status_toast = "ALREADY CARRYING A SURVIVOR!";
+                    status_toast_timer = 2.0f;
                 }
             } else if (evolve_pair.has_value()) {
                 if (const auto evolved = inventory.evolve_at_workbench()) {
@@ -444,12 +560,29 @@ int main(int argc, char* argv[]) {
                         });
                     }
                 }
+            } else if (near_weapon_target && holding_real_weapon) {
+                const std::string wpn_name = inventory.equipped_def().name;
+                if (escorts.hand_weapon(near_weapon_target->id, inventory)) {
+                    status_toast = "GAVE " + wpn_name + " TO " + near_weapon_target->name + "!";
+                    status_toast_timer = 2.2f;
+                }
             } else if (near_portal) {
                 if (mall_map.try_transition(sim.survivor_mut().x, sim.survivor_mut().y, true)) {
                     sim.clear_zombies();
-                    sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+                    if (mall_map.current_wing().target_horde_size > 0) {
+                        sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+                    }
+                    escorts.on_player_wing_transition(
+                        mall_map.current_wing_id(), sim.survivor().x, sim.survivor().y, play_bounds);
                     status_toast = std::string("ENTERED ") + mall_map.current_wing().name;
                     status_toast_timer = 2.0f;
+                }
+            } else if (carrying_survivor) {
+                const std::string sname = escorts.carried_survivor()->name;
+                if (escorts.set_down_carried(sim.survivor().x, sim.survivor().y, play_bounds)) {
+                    sim.set_carrying_survivor(false);
+                    status_toast = "SET DOWN " + sname;
+                    status_toast_timer = 1.8f;
                 }
             }
         }
@@ -514,6 +647,28 @@ int main(int argc, char* argv[]) {
                       1,
                       p.label,
                       label_col);
+        }
+
+        // Security Room Safe House Pad
+        if (wing.has_safe_house) {
+            const int sr = static_cast<int>(wing.safe_house_radius);
+            SDL_Rect sh_pad{
+                static_cast<int>(wing.safe_house_x) - sr,
+                static_cast<int>(wing.safe_house_y) - sr,
+                sr * 2,
+                sr * 2
+            };
+            SDL_SetRenderDrawColor(renderer, 20, 83, 45, 190);
+            SDL_RenderFillRect(renderer, &sh_pad);
+            const bool escort_here = escorts.active_escort_count() > 0;
+            SDL_SetRenderDrawColor(renderer, escort_here ? 74 : 34, escort_here ? 222 : 197, escort_here ? 128 : 94, 255);
+            SDL_RenderDrawRect(renderer, &sh_pad);
+            draw_text(renderer,
+                      static_cast<int>(wing.safe_house_x) - 60,
+                      static_cast<int>(wing.safe_house_y) - sr - 18,
+                      2,
+                      "SAFE HOUSE",
+                      SDL_Color{74, 222, 128, 255});
         }
 
         // Workbench Station
@@ -725,6 +880,28 @@ int main(int argc, char* argv[]) {
                       SDL_Color{250, 204, 21, 255});
         }
 
+        // Active Rescue Scoop Waypoint Beacons (when waiting in current wing)
+        for (const mall::RescueScoop& sc : scoops.scoops()) {
+            if (sc.status != mall::CaseStatus::Active || sc.wing != wing.id || sc.recruited) {
+                continue;
+            }
+            const int pulse = 18 + static_cast<int>(std::sin(pulse_time * 5.0f) * 4.0f);
+            SDL_Rect sc_outer{
+                static_cast<int>(sc.spawn_x) - pulse,
+                static_cast<int>(sc.spawn_y) - pulse,
+                pulse * 2,
+                pulse * 2
+            };
+            SDL_SetRenderDrawColor(renderer, 45, 212, 191, 255);
+            SDL_RenderDrawRect(renderer, &sc_outer);
+            draw_text(renderer,
+                      static_cast<int>(sc.spawn_x) - 36,
+                      static_cast<int>(sc.spawn_y) - pulse - 16,
+                      2,
+                      sc.code.c_str(),
+                      SDL_Color{45, 212, 191, 255});
+        }
+
         const int z_half = static_cast<int>(sim.config().zombie_radius);
         const int z_size = z_half * 2;
         for (const mall::Zombie& z : sim.zombies()) {
@@ -819,6 +996,58 @@ int main(int argc, char* argv[]) {
             SDL_RenderDrawRect(renderer, &brect);
         }
 
+        // Escort Survivors in Current Wing
+        for (const mall::EscortSurvivor& es : escorts.survivors()) {
+            if (es.wing != wing.id ||
+                es.state == mall::EscortState::Dead ||
+                es.state == mall::EscortState::Expired) {
+                continue;
+            }
+            const int draw_x = static_cast<int>(es.x);
+            const int draw_y = (es.state == mall::EscortState::BeingCarried)
+                                   ? static_cast<int>(es.y) - 18
+                                   : static_cast<int>(es.y);
+            const int er = static_cast<int>(es.radius);
+            if (es.swing_visual_timer > 0.0f) {
+                const mall::WeaponDef& ew = mall::get_weapon_def(es.weapon.id);
+                SDL_SetRenderDrawColor(renderer, ew.color.r, ew.color.g, ew.color.b, 255);
+                const float base_ang = std::atan2(es.facing_y, es.facing_x);
+                for (int step = -2; step <= 2; ++step) {
+                    const float a = base_ang + static_cast<float>(step) * 0.25f;
+                    SDL_RenderDrawLine(renderer, draw_x, draw_y,
+                                       static_cast<int>(es.x + std::cos(a) * ew.range),
+                                       static_cast<int>(es.y + std::sin(a) * ew.range));
+                }
+            }
+            SDL_Rect er_rect{draw_x - er, draw_y - er, er * 2, er * 2};
+            SDL_Color body_col{45, 212, 191, 255};
+            if (es.state == mall::EscortState::Rescued) {
+                body_col = {74, 222, 128, 255};
+            } else if (es.injured) {
+                body_col = {248, 113, 113, 255};
+            }
+            SDL_SetRenderDrawColor(renderer, body_col.r, body_col.g, body_col.b, 255);
+            SDL_RenderFillRect(renderer, &er_rect);
+            SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
+            SDL_RenderDrawRect(renderer, &er_rect);
+
+            char es_label[64];
+            if (es.state == mall::EscortState::Rescued) {
+                std::snprintf(es_label, sizeof(es_label), "%s SAFE", es.name.c_str());
+            } else if (es.state == mall::EscortState::BeingCarried) {
+                std::snprintf(es_label, sizeof(es_label), "CARRY:%s", es.name.c_str());
+            } else if (es.injured) {
+                std::snprintf(es_label, sizeof(es_label), "%s [INJURED]", es.name.c_str());
+            } else if (es.weapon.id != mall::WeaponId::Fists) {
+                std::snprintf(es_label, sizeof(es_label), "%s [%s]",
+                              es.name.c_str(), mall::get_weapon_def(es.weapon.id).name);
+            } else {
+                std::snprintf(es_label, sizeof(es_label), "%s %dHP",
+                              es.name.c_str(), static_cast<int>(std::ceil(es.hp)));
+            }
+            draw_text(renderer, draw_x - 36, draw_y - er - 14, 1, es_label, body_col);
+        }
+
         // Facing indicator
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
         SDL_RenderDrawLine(
@@ -905,8 +1134,28 @@ int main(int argc, char* argv[]) {
             draw_text(renderer, 48, 66, 2, belt_buf, SDL_Color{103, 232, 249, 255});
         }
 
-        // Active Case Summary on Top Right
-        if (active_case) {
+        // Active Objective Summary on Top Right (Case, Rescue Scoop, or Safe House Escort)
+        const bool showing_scoop = track_scoop_objective && active_scoop != nullptr;
+        if (showing_scoop) {
+            char scoop_buf[96];
+            const float win_left = std::max(0.0f, active_scoop->end_hour - clock.elapsed_hours());
+            std::snprintf(scoop_buf, sizeof(scoop_buf), "%s: %s [%.1fH]",
+                          active_scoop->code.c_str(), active_scoop->survivor_name.c_str(), win_left);
+            draw_text(renderer, 830, 14, 2, scoop_buf, SDL_Color{45, 212, 191, 255});
+
+            if (!interact_prompt.empty()) {
+                draw_text(renderer, 830, 34, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+            } else if (escorts.active_escort_count() > 0) {
+                char esc_buf[64];
+                std::snprintf(esc_buf, sizeof(esc_buf), "ESCORT[%zu] -> SECURITY ROOM",
+                              escorts.active_escort_count());
+                draw_text(renderer, 830, 34, 2, esc_buf, SDL_Color{74, 222, 128, 255});
+            } else {
+                char loc_buf[64];
+                std::snprintf(loc_buf, sizeof(loc_buf), "LOC: %s", active_scoop->location.c_str());
+                draw_text(renderer, 830, 34, 2, loc_buf, SDL_Color{148, 163, 184, 255});
+            }
+        } else if (active_case) {
             char case_buf[96];
             const float win_left = std::max(0.0f, active_case->end_hour - clock.elapsed_hours());
             std::snprintf(case_buf, sizeof(case_buf), "%s: %s [%.1fH]",
@@ -915,6 +1164,11 @@ int main(int argc, char* argv[]) {
 
             if (!interact_prompt.empty()) {
                 draw_text(renderer, 830, 34, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+            } else if (escorts.active_escort_count() > 0) {
+                char esc_buf[64];
+                std::snprintf(esc_buf, sizeof(esc_buf), "ESCORT[%zu] -> SECURITY ROOM",
+                              escorts.active_escort_count());
+                draw_text(renderer, 830, 34, 2, esc_buf, SDL_Color{74, 222, 128, 255});
             } else {
                 char loc_buf[64];
                 std::snprintf(loc_buf, sizeof(loc_buf), "LOC: %s", active_case->location.c_str());
@@ -925,9 +1179,9 @@ int main(int argc, char* argv[]) {
                 draw_text(renderer, 830, 24, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else {
                 char summary_buf[64];
-                std::snprintf(summary_buf, sizeof(summary_buf), "CASES DONE:%zu EXP:%zu",
+                std::snprintf(summary_buf, sizeof(summary_buf), "CASES:%zu SAVED:%zu",
                               cases.count_by_status(mall::CaseStatus::Completed),
-                              cases.count_by_status(mall::CaseStatus::Expired));
+                              escorts.rescued_count());
                 draw_text(renderer, 830, 24, 2, summary_buf, SDL_Color{148, 163, 184, 255});
             }
         }
@@ -936,30 +1190,101 @@ int main(int argc, char* argv[]) {
             draw_text(renderer, 460, 72, 2, status_toast.c_str(), SDL_Color{250, 204, 21, 255});
         }
 
-        // Optional Case Watch Overlay ([Y] / [E])
-        if (show_watch) {
-            SDL_Rect panel{180, 96, 920, 460};
+        // Dynamic Otis Radio Transceiver Banner
+        if (radio.state() != mall::RadioState::Idle) {
+            SDL_Rect rbox{40, 616, 1200, 62};
             SDL_SetRenderDrawColor(renderer, 15, 23, 42, 240);
+            SDL_RenderFillRect(renderer, &rbox);
+
+            SDL_Color rborder{45, 212, 191, 255};
+            if (radio.state() == mall::RadioState::Interrupted) {
+                rborder = {248, 113, 113, 255};
+            } else if (radio.state() == mall::RadioState::Ringing) {
+                rborder = (static_cast<int>(pulse_time * 8.0f) % 2 == 0)
+                              ? SDL_Color{250, 204, 21, 255}
+                              : SDL_Color{74, 222, 128, 255};
+            } else if (radio.current_call().has_value()) {
+                switch (radio.current_call()->urgency) {
+                    case mall::RadioUrgency::MainCase:     rborder = {250, 204, 21, 255}; break;
+                    case mall::RadioUrgency::RescueScoop:  rborder = {45, 212, 191, 255}; break;
+                    case mall::RadioUrgency::ExpiringSoon: rborder = {251, 146, 60, 255}; break;
+                    case mall::RadioUrgency::CaseExpired:  rborder = {248, 113, 113, 255}; break;
+                    case mall::RadioUrgency::SafeHouse:    rborder = {74, 222, 128, 255}; break;
+                }
+            }
+            SDL_SetRenderDrawColor(renderer, rborder.r, rborder.g, rborder.b, 255);
+            SDL_RenderDrawRect(renderer, &rbox);
+
+            if (radio.state() == mall::RadioState::Interrupted) {
+                draw_text(renderer, 58, 624, 2, "OTIS TRANSCEIVER [SIGNAL LOST]", rborder);
+                draw_text(renderer, 58, 648, 2, "HEY! DON'T CUT ME OFF! CALLING RIGHT BACK...",
+                          SDL_Color{248, 250, 252, 255});
+            } else if (radio.current_call().has_value()) {
+                const mall::RadioCall& rc = *radio.current_call();
+                char hdr[96];
+                const char* tag = (radio.state() == mall::RadioState::Ringing) ? "RINGING... [Y] ANSWER" : "LIVE";
+                std::snprintf(hdr, sizeof(hdr), "%s [%s] %s - %s",
+                              rc.caller.c_str(), tag, rc.code.c_str(), rc.location.c_str());
+                draw_text(renderer, 58, 624, 2, hdr, rborder);
+                draw_text(renderer, 58, 648, 2, rc.message.c_str(), SDL_Color{248, 250, 252, 255});
+            }
+        }
+
+        // Optional Case, Scoop & Radio Watch Overlay ([Y] / [E])
+        if (show_watch) {
+            SDL_Rect panel{110, 76, 1060, 524};
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 244);
             SDL_RenderFillRect(renderer, &panel);
             SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
             SDL_RenderDrawRect(renderer, &panel);
 
-            draw_text(renderer, 204, 114, 3, "72H TRANSCEIVER CASE WATCH", SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, 134, 92, 3, "72H TRANSCEIVER WATCH", SDL_Color{250, 204, 21, 255});
+            char esc_hdr[64];
+            std::snprintf(esc_hdr, sizeof(esc_hdr), "SAVED:%zu/6  ESCORTING:%zu  ESCORT PP:%d",
+                          escorts.rescued_count(), escorts.active_escort_count(), escorts.total_escort_pp());
+            draw_text(renderer, 640, 96, 2, esc_hdr, SDL_Color{74, 222, 128, 255});
 
-            int row_y = 165;
+            draw_text(renderer, 134, 134, 2, "MAIN CASE FILES", SDL_Color{250, 204, 21, 255});
+            int row_y = 160;
             for (const mall::CaseFile& c : cases.cases()) {
-                const bool is_sel = (c.id == cases.selected_case_id());
+                const bool is_sel = (!track_scoop_objective && c.id == cases.selected_case_id());
                 if (is_sel) {
-                    SDL_Rect sel_bar{196, row_y - 6, 888, 36};
+                    SDL_Rect sel_bar{126, row_y - 4, 510, 24};
                     SDL_SetRenderDrawColor(renderer, 51, 65, 85, 255);
                     SDL_RenderFillRect(renderer, &sel_bar);
                 }
-                char row_buf[128];
-                std::snprintf(row_buf, sizeof(row_buf), "%s  %-18s  %2.0fH-%2.0fH  %5d PP",
-                              c.code.c_str(), c.title.c_str(), c.start_hour, c.end_hour, c.reward_pp);
-                draw_text(renderer, 208, row_y, 2, row_buf, SDL_Color{241, 245, 249, 255});
-                draw_text(renderer, 960, row_y, 2, status_label(c.status), status_color(c.status));
-                row_y += 46;
+                char row_buf[96];
+                std::snprintf(row_buf, sizeof(row_buf), "%s %-15s %2.0f-%2.0fH",
+                              c.code.c_str(), c.title.c_str(), c.start_hour, c.end_hour);
+                draw_text(renderer, 134, row_y, 2, row_buf, SDL_Color{241, 245, 249, 255});
+                draw_text(renderer, 550, row_y, 2, status_label(c.status), status_color(c.status));
+                row_y += 28;
+            }
+
+            draw_text(renderer, 660, 134, 2, "OTIS RESCUE SCOOPS", SDL_Color{45, 212, 191, 255});
+            int srow_y = 160;
+            for (const mall::RescueScoop& sc : scoops.scoops()) {
+                const bool is_sel = (track_scoop_objective && sc.id == scoops.selected_scoop_id());
+                if (is_sel) {
+                    SDL_Rect sel_bar{652, srow_y - 4, 500, 24};
+                    SDL_SetRenderDrawColor(renderer, 30, 58, 74, 255);
+                    SDL_RenderFillRect(renderer, &sel_bar);
+                }
+                char sbuf[96];
+                std::snprintf(sbuf, sizeof(sbuf), "%s %-8s %5dPP",
+                              sc.code.c_str(), sc.survivor_name.c_str(), sc.escort_pp);
+                draw_text(renderer, 660, srow_y, 2, sbuf, SDL_Color{226, 232, 240, 255});
+                draw_text(renderer, 1060, srow_y, 2, status_label(sc.status), status_color(sc.status));
+                srow_y += 28;
+            }
+
+            draw_text(renderer, 134, 356, 2, "RECENT OTIS RADIO LOG", SDL_Color{250, 204, 21, 255});
+            int log_y = 384;
+            const auto& hist = radio.history();
+            const std::size_t start_idx = (hist.size() > 6) ? (hist.size() - 6) : 0;
+            for (std::size_t i = start_idx; i < hist.size(); ++i) {
+                draw_text(renderer, 134, log_y, 2, hist[i].message.c_str(), SDL_Color{203, 213, 225, 255});
+                log_y += 26;
             }
         }
 

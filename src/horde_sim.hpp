@@ -341,6 +341,18 @@ public:
 
     bool is_mounted() const { return mounted_vehicle_.has_value(); }
     const std::optional<MountedVehicle>& mounted_vehicle() const { return mounted_vehicle_; }
+    void set_carrying_survivor(bool carrying) { carrying_survivor_ = carrying; }
+    bool is_carrying_survivor() const { return carrying_survivor_; }
+
+    std::size_t perform_ally_attack(float ox, float oy, float fx, float fy, float ally_radius,
+                                    float range, float cos_half_angle, float damage, float knockback) {
+        const std::size_t hits = apply_cone_damage_from(
+            ox, oy, fx, fy, ally_radius, range, cos_half_angle, damage, knockback);
+        if (hits > 0) {
+            grid_.rebuild(zombies_);
+        }
+        return hits;
+    }
 
     float effective_survivor_speed() const {
         float spd = mounted_vehicle_.has_value()
@@ -348,6 +360,9 @@ public:
                         : survivor_.speed;
         if (has_quickstep()) {
             spd *= mounted_vehicle_.has_value() ? 1.15f : juice_buffs_.speed_multiplier;
+        }
+        if (carrying_survivor_ && !mounted_vehicle_.has_value()) {
+            spd *= 0.82f;
         }
         return spd;
     }
@@ -410,17 +425,27 @@ private:
     }
 
     std::size_t apply_cone_damage(float range, float cos_half_angle, float damage, float knockback) {
+        return apply_cone_damage_from(
+            survivor_.x, survivor_.y, survivor_.facing_x, survivor_.facing_y,
+            survivor_.radius, range, cos_half_angle, damage, knockback);
+    }
+
+    std::size_t apply_cone_damage_from(float ox, float oy, float fx, float fy, float owner_radius,
+                                         float range, float cos_half_angle, float damage, float knockback) {
         scratch_hits_.clear();
         const float r_sq = range * range;
-        const float point_blank_sq = (survivor_.radius + config_.zombie_radius + 8.0f) *
-                                     (survivor_.radius + config_.zombie_radius + 8.0f);
+        const float point_blank_sq = (owner_radius + config_.zombie_radius + 8.0f) *
+                                     (owner_radius + config_.zombie_radius + 8.0f);
 
-        grid_.query_aabb(survivor_.x - range, survivor_.y - range,
-                         survivor_.x + range, survivor_.y + range,
+        grid_.query_aabb(ox - range, oy - range,
+                         ox + range, oy + range,
                          [&](std::size_t idx) {
+            if (idx >= zombies_.size()) {
+                return;
+            }
             const Zombie& z = zombies_[idx];
-            const float dx = z.x - survivor_.x;
-            const float dy = z.y - survivor_.y;
+            const float dx = z.x - ox;
+            const float dy = z.y - oy;
             const float d_sq = dx * dx + dy * dy;
             if (d_sq > r_sq) {
                 return;
@@ -430,7 +455,7 @@ private:
                 return;
             }
             const float d = std::sqrt(d_sq);
-            const float dot = (dx / d) * survivor_.facing_x + (dy / d) * survivor_.facing_y;
+            const float dot = (dx / d) * fx + (dy / d) * fy;
             if (dot >= cos_half_angle) {
                 scratch_hits_.push_back(idx);
             }
@@ -441,12 +466,12 @@ private:
             z.hp -= damage;
             z.hit_flash_timer = config_.hit_flash_duration;
 
-            float dx = z.x - survivor_.x;
-            float dy = z.y - survivor_.y;
+            float dx = z.x - ox;
+            float dy = z.y - oy;
             float d = std::hypot(dx, dy);
             if (d < 1e-4f) {
-                dx = survivor_.facing_x;
-                dy = survivor_.facing_y;
+                dx = fx;
+                dy = fy;
                 d = 1.0f;
             }
             z.vx += (dx / d) * knockback;
@@ -753,6 +778,7 @@ private:
     std::size_t last_queen_bee_kills_ = 0;
     std::size_t last_vehicle_ram_hits_ = 0;
     bool last_vehicle_broke_ = false;
+    bool carrying_survivor_ = false;
     bool night_mode_ = false;
 };
 

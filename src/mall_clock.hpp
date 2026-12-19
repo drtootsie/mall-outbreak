@@ -231,6 +231,11 @@ public:
     const std::vector<CaseFile>& cases() const { return cases_; }
     int selected_case_id() const { return selected_case_id_; }
     int total_pp() const { return total_pp_; }
+    void add_bonus_pp(int pp) {
+        if (pp > 0) {
+            total_pp_ += pp;
+        }
+    }
 
 private:
     void ensure_valid_selection() {
