@@ -20,7 +20,14 @@ enum class WingId {
     SportingGoods,
     ToyPlaza,
     SecurityRoom,
-    RooftopHelipad
+    RooftopHelipad,
+    MaintenanceTunnels
+};
+
+enum class PortalKind {
+    Standard = 0,
+    MaintenanceTunnel,
+    BathroomShortcut
 };
 
 struct RgbColor {
@@ -37,6 +44,7 @@ struct ZonePortal {
     float arrival_x = 640.0f;
     float arrival_y = 360.0f;
     const char* label = "";
+    PortalKind kind = PortalKind::Standard;
 };
 
 struct WingState {
@@ -51,14 +59,15 @@ struct WingState {
     int target_horde_size = 360;
     std::vector<ZonePortal> portals;
     std::vector<WorldWeaponPickup> pickups;
+    std::vector<WorldMagazinePickup> magazines;
 };
 
 /**
- * @brief Multi-wing mall map managing the 7 mall zones, portals, workbenches, and wing pickups.
+ * @brief Multi-wing mall map managing the 8 mall zones (including underground tunnels), portals, workbenches, and pickups.
  */
 class MallMap {
 public:
-    static constexpr std::size_t kWingCount = 7;
+    static constexpr std::size_t kWingCount = 8;
 
     MallMap() { reset_default_layout(); }
 
@@ -84,12 +93,15 @@ public:
                 { 340.0f,  90.0f, 26.0f, WingId::SportingGoods,  640.0f, 595.0f, "SPORTING"},
                 { 940.0f,  90.0f, 26.0f, WingId::ToyPlaza,       640.0f, 595.0f, "TOY PLAZA"},
                 { 640.0f, 652.0f, 26.0f, WingId::SecurityRoom,   640.0f, 145.0f, "SECURITY"},
+                { 160.0f,  90.0f, 24.0f, WingId::MaintenanceTunnels, 180.0f, 180.0f, "TUNNELS", PortalKind::MaintenanceTunnel},
+                {1140.0f, 110.0f, 22.0f, WingId::FoodCourt,          1140.0f, 560.0f, "RESTROOM", PortalKind::BathroomShortcut},
             };
             w.pickups = {
                 WorldWeaponPickup::spawn(WeaponId::BaseballBat, 480.0f, 280.0f),
                 WorldWeaponPickup::spawn(WeaponId::TrafficCone, 780.0f, 440.0f),
                 WorldWeaponPickup::spawn(WeaponId::Guitar,      320.0f, 510.0f),
             };
+            w.magazines.clear();
         }
 
         // 1: Food Court
@@ -105,11 +117,16 @@ public:
             w.portals = {
                 { 68.0f, 370.0f, 26.0f, WingId::EntrancePlaza, 1150.0f, 370.0f, "PLAZA"},
                 {640.0f,  90.0f, 26.0f, WingId::ToyPlaza,      1150.0f, 370.0f, "TOY PLAZA"},
+                {1140.0f,  90.0f, 24.0f, WingId::MaintenanceTunnels, 1100.0f, 180.0f, "TUNNELS", PortalKind::MaintenanceTunnel},
+                {1140.0f, 610.0f, 22.0f, WingId::EntrancePlaza,      1140.0f, 155.0f, "RESTROOM", PortalKind::BathroomShortcut},
             };
             w.pickups = {
                 WorldWeaponPickup::spawn(WeaponId::PropaneTank, 920.0f, 240.0f),
                 WorldWeaponPickup::spawn(WeaponId::TikiTorch,   760.0f, 480.0f),
                 WorldWeaponPickup::spawn(WeaponId::TrafficCone, 420.0f, 260.0f),
+            };
+            w.magazines = {
+                WorldMagazinePickup::spawn(MagazineId::PyroWeekly, 540.0f, 440.0f),
             };
         }
 
@@ -128,6 +145,8 @@ public:
             w.portals = {
                 {1212.0f, 370.0f, 26.0f, WingId::EntrancePlaza, 130.0f, 370.0f, "PLAZA"},
                 { 640.0f,  90.0f, 26.0f, WingId::SportingGoods, 130.0f, 370.0f, "SPORTING"},
+                { 160.0f,  90.0f, 24.0f, WingId::MaintenanceTunnels, 180.0f, 360.0f, "TUNNELS", PortalKind::MaintenanceTunnel},
+                { 140.0f, 610.0f, 22.0f, WingId::SecurityRoom,       140.0f, 560.0f, "RESTROOM", PortalKind::BathroomShortcut},
             };
             w.pickups = {
                 WorldWeaponPickup::spawn(WeaponId::Chainsaw,   420.0f, 240.0f),
@@ -135,6 +154,9 @@ public:
                 WorldWeaponPickup::spawn(WeaponId::Battery,    340.0f, 340.0f),
                 WorldWeaponPickup::spawn(WeaponId::Leafblower, 840.0f, 280.0f),
                 WorldWeaponPickup::spawn(WeaponId::Pitchfork,  960.0f, 520.0f),
+            };
+            w.magazines = {
+                WorldMagazinePickup::spawn(MagazineId::TeslaAlmanac, 520.0f, 220.0f),
             };
         }
 
@@ -152,12 +174,17 @@ public:
                 { 640.0f, 652.0f, 26.0f, WingId::EntrancePlaza, 340.0f, 145.0f, "PLAZA"},
                 {  68.0f, 370.0f, 26.0f, WingId::HardwareStore, 640.0f, 145.0f, "HARDWARE"},
                 {1212.0f, 370.0f, 26.0f, WingId::ToyPlaza,      130.0f, 370.0f, "TOY PLAZA"},
+                {1140.0f, 630.0f, 24.0f, WingId::MaintenanceTunnels, 180.0f, 540.0f, "TUNNELS", PortalKind::MaintenanceTunnel},
+                { 140.0f, 110.0f, 22.0f, WingId::ToyPlaza,          1140.0f, 155.0f, "RESTROOM", PortalKind::BathroomShortcut},
             };
             w.pickups = {
                 WorldWeaponPickup::spawn(WeaponId::BaseballBat,  420.0f, 260.0f),
                 WorldWeaponPickup::spawn(WeaponId::KayakPaddle,  760.0f, 240.0f),
                 WorldWeaponPickup::spawn(WeaponId::BoxingGloves, 540.0f, 460.0f),
                 WorldWeaponPickup::spawn(WeaponId::BowlingBall,  880.0f, 440.0f),
+            };
+            w.magazines = {
+                WorldMagazinePickup::spawn(MagazineId::BladeDigest, 640.0f, 340.0f),
             };
         }
 
@@ -175,12 +202,15 @@ public:
                 { 640.0f, 652.0f, 26.0f, WingId::EntrancePlaza,  940.0f, 145.0f, "PLAZA"},
                 {  68.0f, 370.0f, 26.0f, WingId::SportingGoods, 1150.0f, 370.0f, "SPORTING"},
                 {1212.0f, 370.0f, 26.0f, WingId::FoodCourt,      640.0f, 145.0f, "FOOD COURT"},
+                { 160.0f, 630.0f, 24.0f, WingId::MaintenanceTunnels, 1100.0f, 540.0f, "TUNNELS", PortalKind::MaintenanceTunnel},
+                {1140.0f, 110.0f, 22.0f, WingId::SportingGoods,       140.0f, 155.0f, "RESTROOM", PortalKind::BathroomShortcut},
             };
             w.pickups = {
                 WorldWeaponPickup::spawn(WeaponId::Guitar,      520.0f, 300.0f),
                 WorldWeaponPickup::spawn(WeaponId::BowlingBall, 760.0f, 360.0f),
                 WorldWeaponPickup::spawn(WeaponId::TrafficCone, 360.0f, 480.0f),
             };
+            w.magazines.clear();
         }
 
         // 5: Security Room
@@ -198,11 +228,16 @@ public:
             w.portals = {
                 { 640.0f,  90.0f, 26.0f, WingId::EntrancePlaza,  640.0f, 595.0f, "PLAZA"},
                 {1212.0f, 370.0f, 26.0f, WingId::RooftopHelipad, 130.0f, 370.0f, "HELIPAD"},
+                {1140.0f, 630.0f, 24.0f, WingId::MaintenanceTunnels, 1100.0f, 360.0f, "TUNNELS", PortalKind::MaintenanceTunnel},
+                { 140.0f, 610.0f, 22.0f, WingId::HardwareStore,       140.0f, 560.0f, "RESTROOM", PortalKind::BathroomShortcut},
             };
             w.pickups = {
                 WorldWeaponPickup::spawn(WeaponId::Shotgun,    480.0f, 240.0f),
                 WorldWeaponPickup::spawn(WeaponId::BowieKnife, 820.0f, 320.0f),
                 WorldWeaponPickup::spawn(WeaponId::Battery,    360.0f, 480.0f),
+            };
+            w.magazines = {
+                WorldMagazinePickup::spawn(MagazineId::BallisticsGuide, 640.0f, 440.0f),
             };
         }
 
@@ -222,6 +257,37 @@ public:
             w.pickups = {
                 WorldWeaponPickup::spawn(WeaponId::PropaneTank, 900.0f, 220.0f),
                 WorldWeaponPickup::spawn(WeaponId::Chainsaw,    900.0f, 500.0f),
+            };
+            w.magazines.clear();
+        }
+
+        // 7: Maintenance Tunnels (underground vehicle/cart hub connecting wings)
+        {
+            WingState& w = wings_[7];
+            w.id = WingId::MaintenanceTunnels;
+            w.name = "MAINTENANCE TUNNELS";
+            w.short_label = "TUNNEL";
+            w.floor_day = {28, 32, 36};
+            w.floor_night = {18, 20, 24};
+            w.has_workbench = true;
+            w.workbench_x = 640.0f;
+            w.workbench_y = 360.0f;
+            w.target_horde_size = 240;
+            w.portals = {
+                { 120.0f, 180.0f, 24.0f, WingId::EntrancePlaza, 160.0f, 145.0f, "PLAZA",      PortalKind::MaintenanceTunnel},
+                {1160.0f, 180.0f, 24.0f, WingId::FoodCourt,     1140.0f, 145.0f, "FOOD COURT", PortalKind::MaintenanceTunnel},
+                { 120.0f, 360.0f, 24.0f, WingId::HardwareStore,  160.0f, 145.0f, "HARDWARE",   PortalKind::MaintenanceTunnel},
+                {1160.0f, 360.0f, 24.0f, WingId::SecurityRoom,  1140.0f, 580.0f, "SECURITY",   PortalKind::MaintenanceTunnel},
+                { 120.0f, 540.0f, 24.0f, WingId::SportingGoods, 1140.0f, 580.0f, "SPORTING",   PortalKind::MaintenanceTunnel},
+                {1160.0f, 540.0f, 24.0f, WingId::ToyPlaza,       160.0f, 580.0f, "TOY PLAZA",  PortalKind::MaintenanceTunnel},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::Chainsaw,    440.0f, 260.0f),
+                WorldWeaponPickup::spawn(WeaponId::PropaneTank, 840.0f, 260.0f),
+                WorldWeaponPickup::spawn(WeaponId::Battery,     440.0f, 460.0f),
+            };
+            w.magazines = {
+                WorldMagazinePickup::spawn(MagazineId::EngineeringManual, 640.0f, 220.0f),
             };
         }
     }
@@ -286,6 +352,39 @@ public:
             }
         }
         return best;
+    }
+
+    WorldMagazinePickup* find_nearby_magazine(float x, float y, float max_dist = 46.0f) {
+        WingState& w = current_wing_mut();
+        WorldMagazinePickup* best = nullptr;
+        float best_d_sq = max_dist * max_dist;
+        for (WorldMagazinePickup& m : w.magazines) {
+            if (m.collected) {
+                continue;
+            }
+            const float dx = x - m.x;
+            const float dy = y - m.y;
+            const float d_sq = dx * dx + dy * dy;
+            if (d_sq <= best_d_sq) {
+                best_d_sq = d_sq;
+                best = &m;
+            }
+        }
+        return best;
+    }
+
+    bool is_in_maintenance_tunnels() const {
+        return current_wing_ == WingId::MaintenanceTunnels;
+    }
+
+    std::size_t count_portals_of_kind(PortalKind kind) const {
+        std::size_t count = 0;
+        for (const ZonePortal& p : current_wing().portals) {
+            if (p.kind == kind) {
+                ++count;
+            }
+        }
+        return count;
     }
 
     bool try_transition(float& survivor_x, float& survivor_y, bool force = false) {

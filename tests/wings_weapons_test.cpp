@@ -15,9 +15,9 @@ void test_multi_wing_mall_map_and_transitions() {
     mall::MallMap map;
     assert(map.current_wing_id() == mall::WingId::EntrancePlaza);
     assert(std::string(map.current_wing().name) == "ENTRANCE PLAZA");
-    assert(map.wings().size() == 7);
+    assert(map.wings().size() == 8);
 
-    // Verify all 7 wings have expected names
+    // Verify all 8 wings have expected names
     assert(std::string(map.wing(mall::WingId::EntrancePlaza).name) == "ENTRANCE PLAZA");
     assert(std::string(map.wing(mall::WingId::FoodCourt).name) == "FOOD COURT");
     assert(std::string(map.wing(mall::WingId::HardwareStore).name) == "HARDWARE STORE");
@@ -25,6 +25,7 @@ void test_multi_wing_mall_map_and_transitions() {
     assert(std::string(map.wing(mall::WingId::ToyPlaza).name) == "TOY PLAZA");
     assert(std::string(map.wing(mall::WingId::SecurityRoom).name) == "SECURITY ROOM");
     assert(std::string(map.wing(mall::WingId::RooftopHelipad).name) == "ROOFTOP HELIPAD");
+    assert(std::string(map.wing(mall::WingId::MaintenanceTunnels).name) == "MAINTENANCE TUNNELS");
 
     // Walk into West portal in Entrance Plaza -> Hardware Store
     float sx = 68.0f;

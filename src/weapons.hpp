@@ -33,8 +33,48 @@ enum class WeaponId {
     ElectrifiedBat,
     FlamingLeafblower,
     KnifeGloves,
-    Boomstick
+    Boomstick,
+    // Evolved Horde-Clearing Ultimates (Maxed Combo + Magazine Book)
+    RipperSaw,
+    StormBreaker,
+    InfernoCannon,
+    CrimsonClaws,
+    DoomsdayCannon
 };
+
+enum class MagazineId {
+    EngineeringManual = 0,
+    TeslaAlmanac,
+    PyroWeekly,
+    BladeDigest,
+    BallisticsGuide
+};
+
+struct MagazineDef {
+    MagazineId id = MagazineId::EngineeringManual;
+    const char* name = "ENGINEERING";
+    const char* bonus_note = "PADDLE SAW EVO";
+};
+
+inline const std::array<MagazineDef, 5>& all_magazine_defs() {
+    static const std::array<MagazineDef, 5> kMags{{
+        {MagazineId::EngineeringManual, "ENGINEERING",   "PADDLE SAW EVO"},
+        {MagazineId::TeslaAlmanac,      "TESLA ALMANAC", "ELEC BAT EVO"},
+        {MagazineId::PyroWeekly,        "PYRO WEEKLY",   "LEAFBLOWER EVO"},
+        {MagazineId::BladeDigest,       "BLADE DIGEST",  "KNIFE GLOVE EVO"},
+        {MagazineId::BallisticsGuide,   "BALLISTICS",    "BOOMSTICK EVO"},
+    }};
+    return kMags;
+}
+
+inline const MagazineDef& get_magazine_def(MagazineId id) {
+    const auto& defs = all_magazine_defs();
+    const auto idx = static_cast<std::size_t>(id);
+    if (idx < defs.size()) {
+        return defs[idx];
+    }
+    return defs[0];
+}
 
 struct WeaponColor {
     uint8_t r = 255;
@@ -53,6 +93,8 @@ struct WeaponDef {
     int max_durability = 0; // 0 = infinite
     bool is_combo = false;
     WeaponColor color{226, 232, 240};
+    bool is_evolved = false;
+    int max_mastery_kills = 0;
 };
 
 struct ComboRecipe {
@@ -62,29 +104,41 @@ struct ComboRecipe {
     const char* card_name;
 };
 
-inline const std::array<WeaponDef, 21>& all_weapon_defs() {
-    static const std::array<WeaponDef, 21> kDefs{{
-        {WeaponId::Fists,             "FISTS",              50.0f,  74.0f,  0.35f, 400.0f, 0.28f,  0, false, {226, 232, 240}},
-        {WeaponId::BaseballBat,       "BASEBALL BAT",       85.0f,  92.0f,  0.25f, 520.0f, 0.30f, 24, false, {217, 119,  6}},
-        {WeaponId::Chainsaw,          "CHAINSAW",          140.0f,  88.0f,  0.30f, 360.0f, 0.20f, 30, false, {239,  68,  68}},
-        {WeaponId::Lawnmower,         "LAWNMOWER",         130.0f,  96.0f, -0.10f, 580.0f, 0.34f, 22, false, { 34, 197,  94}},
-        {WeaponId::Guitar,            "GUITAR",             75.0f,  90.0f,  0.20f, 560.0f, 0.32f, 16, false, {245, 158,  11}},
-        {WeaponId::PropaneTank,       "PROPANE TANK",      180.0f, 115.0f, -0.50f, 750.0f, 0.48f,  6, false, {248, 113, 113}},
-        {WeaponId::TrafficCone,       "TRAFFIC CONE",       60.0f,  84.0f,  0.30f, 620.0f, 0.28f, 18, false, {249, 115,  22}},
-        {WeaponId::BowlingBall,       "BOWLING BALL",      110.0f, 105.0f,  0.55f, 700.0f, 0.40f, 14, false, { 56, 189, 248}},
-        {WeaponId::KayakPaddle,       "KAYAK PADDLE",       70.0f, 102.0f,  0.15f, 480.0f, 0.30f, 20, false, { 14, 165, 233}},
-        {WeaponId::Battery,           "BATTERY",            55.0f,  72.0f,  0.40f, 440.0f, 0.26f, 12, false, {250, 204,  21}},
-        {WeaponId::Leafblower,        "LEAFBLOWER",         45.0f, 110.0f,  0.25f, 680.0f, 0.24f, 24, false, {163, 230,  53}},
-        {WeaponId::TikiTorch,         "TIKI TORCH",         80.0f,  88.0f,  0.30f, 420.0f, 0.28f, 18, false, {251, 146,  60}},
-        {WeaponId::BoxingGloves,      "BOXING GLOVES",      65.0f,  76.0f,  0.45f, 540.0f, 0.20f, 26, false, {220,  38,  38}},
-        {WeaponId::BowieKnife,        "BOWIE KNIFE",        95.0f,  78.0f,  0.50f, 320.0f, 0.18f, 28, false, {148, 163, 184}},
-        {WeaponId::Pitchfork,         "PITCHFORK",          90.0f, 108.0f,  0.45f, 500.0f, 0.30f, 22, false, {180,  83,   9}},
-        {WeaponId::Shotgun,           "SHOTGUN",           160.0f, 140.0f,  0.55f, 650.0f, 0.42f, 16, false, {100, 116, 139}},
-        {WeaponId::PaddleSaw,         "PADDLE SAW",        210.0f, 118.0f, -0.25f, 640.0f, 0.22f, 45, true,  {250, 204,  21}},
-        {WeaponId::ElectrifiedBat,    "ELECTRIFIED BAT",   175.0f, 102.0f,  0.15f, 720.0f, 0.24f, 40, true,  { 56, 189, 248}},
-        {WeaponId::FlamingLeafblower, "FLAMING LEAFBLOWER",155.0f, 132.0f,  0.10f, 620.0f, 0.20f, 42, true,  {249, 115,  22}},
-        {WeaponId::KnifeGloves,       "KNIFE GLOVES",      165.0f,  86.0f,  0.30f, 480.0f, 0.14f, 48, true,  {244,  63,  94}},
-        {WeaponId::Boomstick,         "BOOMSTICK",         240.0f, 145.0f,  0.35f, 820.0f, 0.32f, 36, true,  {168,  85, 247}},
+struct EvolutionRecipe {
+    WeaponId combo_weapon;
+    MagazineId magazine;
+    WeaponId result;
+    const char* title;
+};
+
+inline const std::array<WeaponDef, 26>& all_weapon_defs() {
+    static const std::array<WeaponDef, 26> kDefs{{
+        {WeaponId::Fists,             "FISTS",              50.0f,  74.0f,  0.35f, 400.0f, 0.28f,  0, false, {226, 232, 240}, false, 0},
+        {WeaponId::BaseballBat,       "BASEBALL BAT",       85.0f,  92.0f,  0.25f, 520.0f, 0.30f, 24, false, {217, 119,   6}, false, 0},
+        {WeaponId::Chainsaw,          "CHAINSAW",          140.0f,  88.0f,  0.30f, 360.0f, 0.20f, 30, false, {239,  68,  68}, false, 0},
+        {WeaponId::Lawnmower,         "LAWNMOWER",         130.0f,  96.0f, -0.10f, 580.0f, 0.34f, 22, false, { 34, 197,  94}, false, 0},
+        {WeaponId::Guitar,            "GUITAR",             75.0f,  90.0f,  0.20f, 560.0f, 0.32f, 16, false, {245, 158,  11}, false, 0},
+        {WeaponId::PropaneTank,       "PROPANE TANK",      180.0f, 115.0f, -0.50f, 750.0f, 0.48f,  6, false, {248, 113, 113}, false, 0},
+        {WeaponId::TrafficCone,       "TRAFFIC CONE",       60.0f,  84.0f,  0.30f, 620.0f, 0.28f, 18, false, {249, 115,  22}, false, 0},
+        {WeaponId::BowlingBall,       "BOWLING BALL",      110.0f, 105.0f,  0.55f, 700.0f, 0.40f, 14, false, { 56, 189, 248}, false, 0},
+        {WeaponId::KayakPaddle,       "KAYAK PADDLE",       70.0f, 102.0f,  0.15f, 480.0f, 0.30f, 20, false, { 14, 165, 233}, false, 0},
+        {WeaponId::Battery,           "BATTERY",            55.0f,  72.0f,  0.40f, 440.0f, 0.26f, 12, false, {250, 204,  21}, false, 0},
+        {WeaponId::Leafblower,        "LEAFBLOWER",         45.0f, 110.0f,  0.25f, 680.0f, 0.24f, 24, false, {163, 230,  53}, false, 0},
+        {WeaponId::TikiTorch,         "TIKI TORCH",         80.0f,  88.0f,  0.30f, 420.0f, 0.28f, 18, false, {251, 146,  60}, false, 0},
+        {WeaponId::BoxingGloves,      "BOXING GLOVES",      65.0f,  76.0f,  0.45f, 540.0f, 0.20f, 26, false, {220,  38,  38}, false, 0},
+        {WeaponId::BowieKnife,        "BOWIE KNIFE",        95.0f,  78.0f,  0.50f, 320.0f, 0.18f, 28, false, {148, 163, 184}, false, 0},
+        {WeaponId::Pitchfork,         "PITCHFORK",          90.0f, 108.0f,  0.45f, 500.0f, 0.30f, 22, false, {180,  83,   9}, false, 0},
+        {WeaponId::Shotgun,           "SHOTGUN",           160.0f, 140.0f,  0.55f, 650.0f, 0.42f, 16, false, {100, 116, 139}, false, 0},
+        {WeaponId::PaddleSaw,         "PADDLE SAW",        210.0f, 118.0f, -0.25f, 640.0f, 0.22f, 45, true,  {250, 204,  21}, false, 10},
+        {WeaponId::ElectrifiedBat,    "ELECTRIFIED BAT",   175.0f, 102.0f,  0.15f, 720.0f, 0.24f, 40, true,  { 56, 189, 248}, false, 10},
+        {WeaponId::FlamingLeafblower, "FLAMING LEAFBLOWER",155.0f, 132.0f,  0.10f, 620.0f, 0.20f, 42, true,  {249, 115,  22}, false, 10},
+        {WeaponId::KnifeGloves,       "KNIFE GLOVES",      165.0f,  86.0f,  0.30f, 480.0f, 0.14f, 48, true,  {244,  63,  94}, false, 10},
+        {WeaponId::Boomstick,         "BOOMSTICK",         240.0f, 145.0f,  0.35f, 820.0f, 0.32f, 36, true,  {168,  85, 247}, false, 10},
+        {WeaponId::RipperSaw,         "RIPPER SAW",        360.0f, 155.0f, -1.00f, 780.0f, 0.16f, 90, true,  {253, 224,  71}, true,  0},
+        {WeaponId::StormBreaker,      "STORM BREAKER",     310.0f, 145.0f, -0.35f, 880.0f, 0.18f, 85, true,  {125, 211, 252}, true,  0},
+        {WeaponId::InfernoCannon,     "INFERNO CANNON",    280.0f, 175.0f, -0.20f, 760.0f, 0.15f, 90, true,  {251, 146,  60}, true,  0},
+        {WeaponId::CrimsonClaws,      "CRIMSON CLAWS",     290.0f, 120.0f, -0.10f, 620.0f, 0.10f,100, true,  {244, 114, 182}, true,  0},
+        {WeaponId::DoomsdayCannon,    "DOOMSDAY CANNON",   400.0f, 190.0f,  0.00f, 950.0f, 0.24f, 75, true,  {192, 132, 252}, true,  0},
     }};
     return kDefs;
 }
@@ -119,18 +173,58 @@ inline std::optional<ComboRecipe> find_combo_recipe(WeaponId a, WeaponId b) {
     return std::nullopt;
 }
 
+inline const std::array<EvolutionRecipe, 5>& evolution_recipes() {
+    static const std::array<EvolutionRecipe, 5> kEvoRecipes{{
+        {WeaponId::PaddleSaw,         MagazineId::EngineeringManual, WeaponId::RipperSaw,      "RIPPER SAW"},
+        {WeaponId::ElectrifiedBat,    MagazineId::TeslaAlmanac,      WeaponId::StormBreaker,   "STORM BREAKER"},
+        {WeaponId::FlamingLeafblower, MagazineId::PyroWeekly,        WeaponId::InfernoCannon,  "INFERNO CANNON"},
+        {WeaponId::KnifeGloves,       MagazineId::BladeDigest,       WeaponId::CrimsonClaws,   "CRIMSON CLAWS"},
+        {WeaponId::Boomstick,         MagazineId::BallisticsGuide,   WeaponId::DoomsdayCannon, "DOOMSDAY CANNON"},
+    }};
+    return kEvoRecipes;
+}
+
+inline std::optional<EvolutionRecipe> find_evolution_recipe(WeaponId combo_weapon, MagazineId magazine) {
+    for (const EvolutionRecipe& r : evolution_recipes()) {
+        if (r.combo_weapon == combo_weapon && r.magazine == magazine) {
+            return r;
+        }
+    }
+    return std::nullopt;
+}
+
 struct WeaponInstance {
     WeaponId id = WeaponId::Fists;
     int durability = 0;
     int max_durability = 0;
+    int mastery_kills = 0;
 
     static WeaponInstance create(WeaponId id) {
         const WeaponDef& def = get_weapon_def(id);
-        return WeaponInstance{id, def.max_durability, def.max_durability};
+        return WeaponInstance{id, def.max_durability, def.max_durability, 0};
     }
 
     bool is_infinite() const { return max_durability <= 0; }
     bool is_broken() const { return !is_infinite() && durability <= 0; }
+
+    bool is_maxed_combo() const {
+        const WeaponDef& def = get_weapon_def(id);
+        return def.is_combo && !def.is_evolved && def.max_mastery_kills > 0 &&
+               mastery_kills >= def.max_mastery_kills;
+    }
+
+    bool record_kill(int count = 1) {
+        if (count <= 0) {
+            return false;
+        }
+        const WeaponDef& def = get_weapon_def(id);
+        if (!def.is_combo || def.is_evolved || def.max_mastery_kills <= 0) {
+            return false;
+        }
+        const bool was_maxed = mastery_kills >= def.max_mastery_kills;
+        mastery_kills = std::min(def.max_mastery_kills, mastery_kills + count);
+        return !was_maxed && (mastery_kills >= def.max_mastery_kills);
+    }
 
     float durability_ratio() const {
         if (is_infinite()) {
@@ -162,10 +256,27 @@ struct WorldWeaponPickup {
     }
 };
 
+struct WorldMagazinePickup {
+    MagazineId id = MagazineId::EngineeringManual;
+    float x = 0.0f;
+    float y = 0.0f;
+    bool collected = false;
+
+    static WorldMagazinePickup spawn(MagazineId id, float x, float y) {
+        return WorldMagazinePickup{id, x, y, false};
+    }
+};
+
 struct CraftablePair {
     std::size_t slot_a = 0;
     std::size_t slot_b = 0;
     ComboRecipe recipe;
+};
+
+struct EvolvablePair {
+    std::size_t slot = 0;
+    MagazineId magazine = MagazineId::EngineeringManual;
+    EvolutionRecipe recipe;
 };
 
 /**
@@ -258,12 +369,58 @@ public:
         return pair->recipe.result;
     }
 
+    bool add_magazine(MagazineId id) {
+        if (has_magazine(id)) {
+            return false;
+        }
+        magazines_.push_back(id);
+        return true;
+    }
+
+    bool has_magazine(MagazineId id) const {
+        return std::find(magazines_.begin(), magazines_.end(), id) != magazines_.end();
+    }
+
+    const std::vector<MagazineId>& magazines() const { return magazines_; }
+
+    bool record_equipped_kills(int count = 1) {
+        if (slots_.empty() || count <= 0) {
+            return false;
+        }
+        return slots_[active_slot_].record_kill(count);
+    }
+
+    std::optional<EvolvablePair> find_evolvable_pair() const {
+        for (std::size_t i = 0; i < slots_.size(); ++i) {
+            if (!slots_[i].is_maxed_combo()) {
+                continue;
+            }
+            for (MagazineId mag : magazines_) {
+                if (const auto evo = find_evolution_recipe(slots_[i].id, mag)) {
+                    return EvolvablePair{i, mag, *evo};
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<WeaponId> evolve_at_workbench() {
+        const auto pair = find_evolvable_pair();
+        if (!pair.has_value()) {
+            return std::nullopt;
+        }
+        slots_[pair->slot] = WeaponInstance::create(pair->recipe.result);
+        active_slot_ = pair->slot;
+        return pair->recipe.result;
+    }
+
     const std::vector<WeaponInstance>& slots() const { return slots_; }
     std::size_t active_slot() const { return active_slot_; }
     bool empty() const { return slots_.empty(); }
 
 private:
     std::vector<WeaponInstance> slots_;
+    std::vector<MagazineId> magazines_;
     std::size_t active_slot_ = 0;
 };
 
