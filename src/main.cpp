@@ -16,11 +16,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
 #include "horde_sim.hpp"
 #include "mall_clock.hpp"
+#include "mall_map.hpp"
 #include "pixel_font.hpp"
+#include "weapons.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 
 namespace {
@@ -96,8 +100,11 @@ int main(int argc, char* argv[]) {
 
     SDL_GameController* controller = open_first_controller();
 
-    mall::HordeSim sim;
-    sim.spawn_ring(450, 180.0f, 34.0f, 100.0f);
+    const mall::WorldBounds play_bounds{40.0f, 62.0f, 1240.0f, 680.0f};
+    mall::MallMap mall_map;
+    mall::WeaponInventory inventory;
+    mall::HordeSim sim(play_bounds);
+    sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
 
     mall::MallClock clock;
     mall::CaseManager cases;
@@ -109,9 +116,12 @@ int main(int argc, char* argv[]) {
     bool prev_melee_held = false;
     bool prev_watch_held = false;
     bool prev_cycle_held = false;
+    bool prev_weapon_cycle_held = false;
     bool prev_resolve_held = false;
     bool prev_pause_held = false;
     float pulse_time = 0.0f;
+    std::string status_toast;
+    float status_toast_timer = 0.0f;
 
     uint64_t last = SDL_GetPerformanceCounter();
     const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -151,6 +161,7 @@ int main(int argc, char* argv[]) {
         bool melee_held = keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_J];
         bool watch_held = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_TAB];
         bool cycle_held = keys[SDL_SCANCODE_Q];
+        bool weapon_cycle_held = keys[SDL_SCANCODE_R];
         bool resolve_held = keys[SDL_SCANCODE_F];
         bool pause_held = keys[SDL_SCANCODE_P];
 
@@ -176,6 +187,7 @@ int main(int argc, char* argv[]) {
 
             watch_held = watch_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y) != 0);
             cycle_held = cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0);
+            weapon_cycle_held = weapon_cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0);
             resolve_held = resolve_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B) != 0);
             pause_held = pause_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START) != 0);
         }
@@ -183,15 +195,20 @@ int main(int argc, char* argv[]) {
         input.melee_pressed = melee_held && !prev_melee_held;
         const bool watch_pressed = watch_held && !prev_watch_held;
         const bool cycle_pressed = cycle_held && !prev_cycle_held;
+        const bool weapon_cycle_pressed = weapon_cycle_held && !prev_weapon_cycle_held;
         const bool resolve_pressed = resolve_held && !prev_resolve_held;
         const bool pause_pressed = pause_held && !prev_pause_held;
 
         prev_melee_held = melee_held;
         prev_watch_held = watch_held;
         prev_cycle_held = cycle_held;
+        prev_weapon_cycle_held = weapon_cycle_held;
         prev_resolve_held = resolve_held;
         prev_pause_held = pause_held;
 
+        if (status_toast_timer > 0.0f) {
+            status_toast_timer = std::max(0.0f, status_toast_timer - dt);
+        }
         if (pause_pressed) {
             clock.toggle_paused();
         }
@@ -201,28 +218,112 @@ int main(int argc, char* argv[]) {
         if (cycle_pressed) {
             cases.cycle_selected_case(1);
         }
+        if (weapon_cycle_pressed) {
+            inventory.cycle(1);
+        }
 
         if (!clock.is_paused()) {
             clock.step(dt);
             cases.update(clock.elapsed_hours());
+            mall_map.update_cooldown(dt);
             sim.set_night_mode(clock.is_night());
+
+            const mall::WeaponDef& eq_def = inventory.equipped_def();
+            sim.set_melee_profile({
+                eq_def.range,
+                eq_def.cos_half_angle,
+                eq_def.damage,
+                eq_def.knockback,
+                eq_def.cooldown
+            });
+
             sim.step(dt, input);
 
-            // Keep horde density between 300 and 450+ zombies for continuous crowd action.
-            if (sim.zombies().size() < 300) {
-                sim.spawn_ring(150, 320.0f, 30.0f, 100.0f);
+            if (sim.last_melee_hits() > 0) {
+                const std::string broken_name = eq_def.name;
+                if (inventory.consume_equipped_durability(1)) {
+                    status_toast = broken_name + " BROKE!";
+                    status_toast_timer = 2.0f;
+                }
+            }
+
+            // Auto-transition when walking onto a wing portal.
+            if (mall_map.try_transition(sim.survivor_mut().x, sim.survivor_mut().y, false)) {
+                sim.clear_zombies();
+                sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+                status_toast = std::string("ENTERED ") + mall_map.current_wing().name;
+                status_toast_timer = 2.0f;
+            }
+
+            // Keep horde density scaled to the current wing.
+            const int target_horde = mall_map.current_wing().target_horde_size;
+            const std::size_t min_horde = static_cast<std::size_t>(std::max(30, (target_horde * 2) / 3));
+            if (sim.zombies().size() < min_horde) {
+                sim.spawn_ring(std::max(40, target_horde / 3), 300.0f, 30.0f, 100.0f);
             }
         }
 
         const mall::CaseFile* active_case = cases.selected_case();
+        const bool case_in_wing = active_case && mall_map.location_matches_current_wing(active_case->location);
         bool near_case_beacon = false;
-        if (active_case) {
+        if (case_in_wing) {
             const float dx = sim.survivor().x - active_case->target_x;
             const float dy = sim.survivor().y - active_case->target_y;
             near_case_beacon = (dx * dx + dy * dy) <= (72.0f * 72.0f);
-            if (resolve_pressed && near_case_beacon) {
+        }
+
+        const bool near_workbench = mall_map.is_near_workbench(sim.survivor().x, sim.survivor().y);
+        const auto craft_pair = near_workbench ? inventory.find_craftable_pair() : std::nullopt;
+        mall::WorldWeaponPickup* near_pickup = mall_map.find_nearby_pickup(sim.survivor().x, sim.survivor().y);
+        const mall::ZonePortal* near_portal = mall_map.find_nearby_portal(sim.survivor().x, sim.survivor().y, 14.0f);
+
+        std::string interact_prompt;
+        if (near_case_beacon) {
+            interact_prompt = "[B] RESOLVE CASE";
+        } else if (craft_pair.has_value()) {
+            interact_prompt = std::string("[B] CRAFT ") + craft_pair->recipe.card_name;
+        } else if (near_pickup) {
+            interact_prompt = std::string("[B] PICK UP ") + mall::get_weapon_def(near_pickup->id).name;
+        } else if (near_portal) {
+            interact_prompt = std::string("[B] ENTER ") + near_portal->label;
+        }
+
+        if (resolve_pressed) {
+            if (near_case_beacon) {
                 cases.complete_selected_case();
                 active_case = cases.selected_case();
+                status_toast = "CASE RESOLVED!";
+                status_toast_timer = 2.0f;
+            } else if (craft_pair.has_value()) {
+                if (const auto crafted = inventory.craft_at_workbench()) {
+                    status_toast = std::string("CRAFTED ") + mall::get_weapon_def(*crafted).name + "!";
+                    status_toast_timer = 2.5f;
+                }
+            } else if (near_pickup) {
+                std::optional<mall::WeaponInstance> dropped;
+                mall::WeaponInstance picked{near_pickup->id, near_pickup->durability, near_pickup->max_durability};
+                if (inventory.add_or_swap(picked, &dropped)) {
+                    near_pickup->collected = true;
+                    status_toast = std::string("EQUIPPED ") + mall::get_weapon_def(picked.id).name;
+                    status_toast_timer = 2.0f;
+                    if (dropped.has_value()) {
+                        mall_map.current_wing_mut().pickups.push_back(mall::WorldWeaponPickup{
+                            dropped->id,
+                            sim.survivor().x,
+                            sim.survivor().y,
+                            dropped->durability,
+                            dropped->max_durability,
+                            false
+                        });
+                    }
+                }
+            } else if (near_portal) {
+                if (mall_map.try_transition(sim.survivor_mut().x, sim.survivor_mut().y, true)) {
+                    sim.clear_zombies();
+                    sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+                    status_toast = std::string("ENTERED ") + mall_map.current_wing().name;
+                    status_toast_timer = 2.0f;
+                }
             }
         }
 
@@ -235,21 +336,84 @@ int main(int argc, char* argv[]) {
         SDL_RenderClear(renderer);
 
         const mall::WorldBounds& b = sim.bounds();
+        const mall::WingState& wing = mall_map.current_wing();
         SDL_Rect plaza{
             static_cast<int>(b.min_x),
             static_cast<int>(b.min_y),
             static_cast<int>(b.width()),
             static_cast<int>(b.height())
         };
-        if (is_night) {
-            SDL_SetRenderDrawColor(renderer, 34, 20, 28, 255);
-        } else {
-            SDL_SetRenderDrawColor(renderer, 42, 34, 40, 255);
-        }
+        const mall::RgbColor floor_col = is_night ? wing.floor_night : wing.floor_day;
+        SDL_SetRenderDrawColor(renderer, floor_col.r, floor_col.g, floor_col.b, 255);
         SDL_RenderFillRect(renderer, &plaza);
 
-        // Active Case File Waypoint Beacon
-        if (active_case) {
+        // Wing Zone Portals
+        for (const mall::ZonePortal& p : wing.portals) {
+            const int pr = static_cast<int>(p.radius);
+            SDL_Rect door{
+                static_cast<int>(p.x) - pr,
+                static_cast<int>(p.y) - pr,
+                pr * 2,
+                pr * 2
+            };
+            SDL_SetRenderDrawColor(renderer, 30, 58, 138, 180);
+            SDL_RenderFillRect(renderer, &door);
+            SDL_SetRenderDrawColor(renderer, 96, 165, 250, 255);
+            SDL_RenderDrawRect(renderer, &door);
+            draw_text(renderer,
+                      static_cast<int>(p.x) - 34,
+                      static_cast<int>(p.y) - 6,
+                      1,
+                      p.label,
+                      SDL_Color{191, 219, 254, 255});
+        }
+
+        // Workbench Station
+        if (wing.has_workbench) {
+            SDL_Rect wb{
+                static_cast<int>(wing.workbench_x) - 24,
+                static_cast<int>(wing.workbench_y) - 16,
+                48,
+                32
+            };
+            SDL_SetRenderDrawColor(renderer, 30, 64, 175, 255);
+            SDL_RenderFillRect(renderer, &wb);
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderDrawRect(renderer, &wb);
+            draw_text(renderer,
+                      static_cast<int>(wing.workbench_x) - 36,
+                      static_cast<int>(wing.workbench_y) - 28,
+                      1,
+                      "WORKBENCH",
+                      SDL_Color{250, 204, 21, 255});
+        }
+
+        // World Weapon Pickups
+        for (const mall::WorldWeaponPickup& p : wing.pickups) {
+            if (p.collected) {
+                continue;
+            }
+            const mall::WeaponDef& def = mall::get_weapon_def(p.id);
+            SDL_Rect item_rect{
+                static_cast<int>(p.x) - 9,
+                static_cast<int>(p.y) - 9,
+                18,
+                18
+            };
+            SDL_SetRenderDrawColor(renderer, def.color.r, def.color.g, def.color.b, 255);
+            SDL_RenderFillRect(renderer, &item_rect);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_RenderDrawRect(renderer, &item_rect);
+            draw_text(renderer,
+                      static_cast<int>(p.x) - 28,
+                      static_cast<int>(p.y) + 12,
+                      1,
+                      def.name,
+                      SDL_Color{226, 232, 240, 255});
+        }
+
+        // Active Case File Waypoint Beacon (when in matching wing)
+        if (case_in_wing) {
             const int pulse = 18 + static_cast<int>(std::sin(pulse_time * 5.0f) * 5.0f);
             SDL_Rect outer{
                 static_cast<int>(active_case->target_x) - pulse,
@@ -303,8 +467,9 @@ int main(int argc, char* argv[]) {
 
         const mall::Survivor& s = sim.survivor();
         if (s.melee_swing_timer > 0.0f) {
-            SDL_SetRenderDrawColor(renderer, 253, 224, 71, 255);
-            const float range = sim.config().melee_range;
+            const mall::WeaponDef& eq_def = inventory.equipped_def();
+            SDL_SetRenderDrawColor(renderer, eq_def.color.r, eq_def.color.g, eq_def.color.b, 255);
+            const float range = sim.melee_profile().range;
             const float base_ang = std::atan2(s.facing_y, s.facing_x);
             for (int step = -3; step <= 3; ++step) {
                 const float a = base_ang + static_cast<float>(step) * 0.28f;
@@ -352,13 +517,27 @@ int main(int argc, char* argv[]) {
             draw_text(renderer, 270, 24, 2, "DAYLIGHT", SDL_Color{74, 222, 128, 255});
         }
 
-        // Survivor HP Bar & PP/Kills
-        char stats_buf[64];
-        std::snprintf(stats_buf, sizeof(stats_buf), "HP:%d  PP:%d  KILLS:%zu",
+        // Survivor HP Bar, Wing, & PP/Kills
+        char stats_buf[96];
+        std::snprintf(stats_buf, sizeof(stats_buf), "WING:%s  HP:%d  PP:%d  KILLS:%zu",
+                      wing.short_label,
                       static_cast<int>(std::ceil(s.hp)),
                       cases.total_pp(),
                       sim.kills());
-        draw_text(renderer, 440, 24, 2, stats_buf, SDL_Color{226, 232, 240, 255});
+        draw_text(renderer, 420, 14, 2, stats_buf, SDL_Color{226, 232, 240, 255});
+
+        // Equipped Weapon + Durability Meter
+        const mall::WeaponInstance eq = inventory.equipped();
+        const mall::WeaponDef& eq_def = mall::get_weapon_def(eq.id);
+        char wpn_buf[64];
+        if (eq.is_infinite()) {
+            std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [INF]", eq_def.name);
+        } else {
+            std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d]",
+                          eq_def.name, eq.durability, eq.max_durability);
+        }
+        draw_text(renderer, 420, 34, 2, wpn_buf,
+                  eq_def.is_combo ? SDL_Color{250, 204, 21, 255} : SDL_Color{56, 189, 248, 255});
 
         // Active Case Summary on Top Right
         if (active_case) {
@@ -366,21 +545,29 @@ int main(int argc, char* argv[]) {
             const float win_left = std::max(0.0f, active_case->end_hour - clock.elapsed_hours());
             std::snprintf(case_buf, sizeof(case_buf), "%s: %s [%.1fH]",
                           active_case->code.c_str(), active_case->title.c_str(), win_left);
-            draw_text(renderer, 790, 14, 2, case_buf, SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, 830, 14, 2, case_buf, SDL_Color{250, 204, 21, 255});
 
-            if (near_case_beacon) {
-                draw_text(renderer, 790, 34, 2, "PRESS [B] / [F] TO RESOLVE", SDL_Color{74, 222, 128, 255});
+            if (!interact_prompt.empty()) {
+                draw_text(renderer, 830, 34, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else {
                 char loc_buf[64];
                 std::snprintf(loc_buf, sizeof(loc_buf), "LOC: %s", active_case->location.c_str());
-                draw_text(renderer, 790, 34, 2, loc_buf, SDL_Color{148, 163, 184, 255});
+                draw_text(renderer, 830, 34, 2, loc_buf, SDL_Color{148, 163, 184, 255});
             }
         } else {
-            char summary_buf[64];
-            std::snprintf(summary_buf, sizeof(summary_buf), "CASES DONE:%zu EXP:%zu",
-                          cases.count_by_status(mall::CaseStatus::Completed),
-                          cases.count_by_status(mall::CaseStatus::Expired));
-            draw_text(renderer, 820, 24, 2, summary_buf, SDL_Color{148, 163, 184, 255});
+            if (!interact_prompt.empty()) {
+                draw_text(renderer, 830, 24, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+            } else {
+                char summary_buf[64];
+                std::snprintf(summary_buf, sizeof(summary_buf), "CASES DONE:%zu EXP:%zu",
+                              cases.count_by_status(mall::CaseStatus::Completed),
+                              cases.count_by_status(mall::CaseStatus::Expired));
+                draw_text(renderer, 830, 24, 2, summary_buf, SDL_Color{148, 163, 184, 255});
+            }
+        }
+
+        if (status_toast_timer > 0.0f && !status_toast.empty()) {
+            draw_text(renderer, 460, 72, 2, status_toast.c_str(), SDL_Color{250, 204, 21, 255});
         }
 
         // Optional Case Watch Overlay ([Y] / [E])
@@ -415,7 +602,7 @@ int main(int argc, char* argv[]) {
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
         SDL_RenderFillRect(renderer, &bot_hud);
         draw_text(renderer, 54, 692, 2,
-                  "[A/X/RT] MELEE   [LB] CYCLE CASE   [B] RESOLVE BEACON   [Y] WATCH   [START] PAUSE",
+                  "[A/X/RT] MELEE  [RB] WPN  [B] INTERACT/CRAFT  [LB] CASE  [Y] WATCH  [START] PAUSE",
                   SDL_Color{148, 163, 184, 255});
 
         SDL_RenderPresent(renderer);
