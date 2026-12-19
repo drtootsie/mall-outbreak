@@ -58,6 +58,10 @@ struct WingState {
     bool has_workbench = false;
     float workbench_x = 0.0f;
     float workbench_y = 0.0f;
+    bool has_safe_house = false;
+    float safe_house_x = 640.0f;
+    float safe_house_y = 360.0f;
+    float safe_house_radius = 84.0f;
     int target_horde_size = 360;
     std::vector<ZonePortal> portals;
     std::vector<WorldWeaponPickup> pickups;
@@ -271,7 +275,7 @@ public:
             };
         }
 
-        // 5: Security Room
+        // 5: Security Room (Safe House)
         {
             WingState& w = wings_[5];
             w.id = WingId::SecurityRoom;
@@ -282,7 +286,11 @@ public:
             w.has_workbench = true;
             w.workbench_x = 240.0f;
             w.workbench_y = 220.0f;
-            w.target_horde_size = 80;
+            w.has_safe_house = true;
+            w.safe_house_x = 640.0f;
+            w.safe_house_y = 360.0f;
+            w.safe_house_radius = 84.0f;
+            w.target_horde_size = 0;
             w.portals = {
                 { 640.0f,  90.0f, 26.0f, WingId::EntrancePlaza,  640.0f, 595.0f, "PLAZA"},
                 {1212.0f, 370.0f, 26.0f, WingId::RooftopHelipad, 130.0f, 370.0f, "HELIPAD"},
@@ -421,6 +429,16 @@ public:
         const float dx = x - w.workbench_x;
         const float dy = y - w.workbench_y;
         return (dx * dx + dy * dy) <= (max_dist * max_dist);
+    }
+
+    bool is_in_safe_house(float x, float y) const {
+        const WingState& w = current_wing();
+        if (!w.has_safe_house) {
+            return false;
+        }
+        const float dx = x - w.safe_house_x;
+        const float dy = y - w.safe_house_y;
+        return (dx * dx + dy * dy) <= (w.safe_house_radius * w.safe_house_radius);
     }
 
     WorldWeaponPickup* find_nearby_pickup(float x, float y, float max_dist = 46.0f) {

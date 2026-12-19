@@ -16,8 +16,8 @@ Inspired by *Dead Rising 1*, *Dead Rising 2*, and *Off the Record*.
 - [x] **Rideable Mall Vehicles:** Shopping Carts, Lawn Mowers, Maintenance Carts, and Slicecycle (chainsaw dirtbike).
 
 ## 3. Survivors, Psychopaths & Story Scoops
-- [ ] **Timed Scoop & Radio Call System:** Dynamic Otis-style radio alerts for optional rescues and main case files.
-- [ ] **Survivor Escorts & Safe House:** Carry injured survivors or hand them weapons; escort them to the *Security Room* for massive PP.
+- [x] **Timed Scoop & Radio Call System:** Dynamic Otis-style radio alerts for optional rescues and main case files.
+- [x] **Survivor Escorts & Safe House:** Carry injured survivors or hand them weapons; escort them to the *Security Room* for massive PP.
 - [ ] **Psychopath Wing Bosses:** *Crazed Butcher* (Food Court), *Chainsaw Clown* (Toy Plaza), *Rogue Security Chief* (Plaza), *Sniper Family*.
 - [ ] **72-Hour Helicopter Extraction & Overtime:** Multiple endings based on Case File completion and survivors saved.
 

@@ -328,17 +328,20 @@ public:
         if (slots_.empty()) {
             return false;
         }
-        WeaponInstance& cur = slots_[active_slot_];
-        const bool broke = cur.consume(amount);
+        const bool broke = slots_[active_slot_].consume(amount);
         if (broke) {
-            slots_.erase(slots_.begin() + static_cast<std::ptrdiff_t>(active_slot_));
-            if (active_slot_ >= slots_.size() && !slots_.empty()) {
-                active_slot_ = slots_.size() - 1;
-            } else if (slots_.empty()) {
-                active_slot_ = 0;
-            }
+            erase_active_slot();
         }
         return broke;
+    }
+
+    std::optional<WeaponInstance> take_equipped() {
+        if (slots_.empty()) {
+            return std::nullopt;
+        }
+        WeaponInstance taken = slots_[active_slot_];
+        erase_active_slot();
+        return taken;
     }
 
     std::optional<CraftablePair> find_craftable_pair() const {
@@ -419,6 +422,15 @@ public:
     bool empty() const { return slots_.empty(); }
 
 private:
+    void erase_active_slot() {
+        slots_.erase(slots_.begin() + static_cast<std::ptrdiff_t>(active_slot_));
+        if (active_slot_ >= slots_.size() && !slots_.empty()) {
+            active_slot_ = slots_.size() - 1;
+        } else if (slots_.empty()) {
+            active_slot_ = 0;
+        }
+    }
+
     std::vector<WeaponInstance> slots_;
     std::vector<MagazineId> magazines_;
     std::size_t active_slot_ = 0;
