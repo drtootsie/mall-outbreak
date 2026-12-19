@@ -237,7 +237,13 @@ int main(int argc, char* argv[]) {
                 eq_def.cooldown
             });
 
+            const std::size_t prev_kills = sim.kills();
             sim.step(dt, input);
+            const int gained_kills = static_cast<int>(sim.kills() - prev_kills);
+            if (gained_kills > 0 && inventory.record_equipped_kills(gained_kills)) {
+                status_toast = std::string(eq_def.name) + " MAXED! READY TO EVOLVE!";
+                status_toast_timer = 2.5f;
+            }
 
             if (sim.last_melee_hits() > 0) {
                 const std::string broken_name = eq_def.name;
@@ -273,19 +279,31 @@ int main(int argc, char* argv[]) {
         }
 
         const bool near_workbench = mall_map.is_near_workbench(sim.survivor().x, sim.survivor().y);
+        const auto evolve_pair = near_workbench ? inventory.find_evolvable_pair() : std::nullopt;
         const auto craft_pair = near_workbench ? inventory.find_craftable_pair() : std::nullopt;
+        mall::WorldMagazinePickup* near_magazine = mall_map.find_nearby_magazine(sim.survivor().x, sim.survivor().y);
         mall::WorldWeaponPickup* near_pickup = mall_map.find_nearby_pickup(sim.survivor().x, sim.survivor().y);
         const mall::ZonePortal* near_portal = mall_map.find_nearby_portal(sim.survivor().x, sim.survivor().y, 14.0f);
 
         std::string interact_prompt;
         if (near_case_beacon) {
             interact_prompt = "[B] RESOLVE CASE";
+        } else if (evolve_pair.has_value()) {
+            interact_prompt = std::string("[B] EVOLVE ") + evolve_pair->recipe.title;
         } else if (craft_pair.has_value()) {
             interact_prompt = std::string("[B] CRAFT ") + craft_pair->recipe.card_name;
+        } else if (near_magazine) {
+            interact_prompt = std::string("[B] READ ") + mall::get_magazine_def(near_magazine->id).name;
         } else if (near_pickup) {
             interact_prompt = std::string("[B] PICK UP ") + mall::get_weapon_def(near_pickup->id).name;
         } else if (near_portal) {
-            interact_prompt = std::string("[B] ENTER ") + near_portal->label;
+            const char* verb = "ENTER ";
+            if (near_portal->kind == mall::PortalKind::MaintenanceTunnel) {
+                verb = "TUNNEL ";
+            } else if (near_portal->kind == mall::PortalKind::BathroomShortcut) {
+                verb = "SHORTCUT ";
+            }
+            interact_prompt = std::string("[B] ") + verb + near_portal->label;
         }
 
         if (resolve_pressed) {
@@ -294,9 +312,20 @@ int main(int argc, char* argv[]) {
                 active_case = cases.selected_case();
                 status_toast = "CASE RESOLVED!";
                 status_toast_timer = 2.0f;
+            } else if (evolve_pair.has_value()) {
+                if (const auto evolved = inventory.evolve_at_workbench()) {
+                    status_toast = std::string("EVOLVED ") + mall::get_weapon_def(*evolved).name + "!";
+                    status_toast_timer = 3.0f;
+                }
             } else if (craft_pair.has_value()) {
                 if (const auto crafted = inventory.craft_at_workbench()) {
                     status_toast = std::string("CRAFTED ") + mall::get_weapon_def(*crafted).name + "!";
+                    status_toast_timer = 2.5f;
+                }
+            } else if (near_magazine) {
+                if (inventory.add_magazine(near_magazine->id)) {
+                    near_magazine->collected = true;
+                    status_toast = std::string("BOOK: ") + mall::get_magazine_def(near_magazine->id).name;
                     status_toast_timer = 2.5f;
                 }
             } else if (near_pickup) {
@@ -347,7 +376,16 @@ int main(int argc, char* argv[]) {
         SDL_SetRenderDrawColor(renderer, floor_col.r, floor_col.g, floor_col.b, 255);
         SDL_RenderFillRect(renderer, &plaza);
 
-        // Wing Zone Portals
+        // Underground cart tunnel lane markings
+        if (mall_map.is_in_maintenance_tunnels()) {
+            SDL_SetRenderDrawColor(renderer, 71, 85, 105, 180);
+            for (int lane_y : {180, 360, 540}) {
+                SDL_Rect lane{static_cast<int>(b.min_x) + 60, lane_y - 4, static_cast<int>(b.width()) - 120, 8};
+                SDL_RenderFillRect(renderer, &lane);
+            }
+        }
+
+        // Wing Zone Portals (Standard, Maintenance Tunnel, Bathroom Shortcut)
         for (const mall::ZonePortal& p : wing.portals) {
             const int pr = static_cast<int>(p.radius);
             SDL_Rect door{
@@ -356,16 +394,28 @@ int main(int argc, char* argv[]) {
                 pr * 2,
                 pr * 2
             };
-            SDL_SetRenderDrawColor(renderer, 30, 58, 138, 180);
+            SDL_Color fill_col{30, 58, 138, 180};
+            SDL_Color border_col{96, 165, 250, 255};
+            SDL_Color label_col{191, 219, 254, 255};
+            if (p.kind == mall::PortalKind::MaintenanceTunnel) {
+                fill_col = {120, 53, 15, 200};
+                border_col = {245, 158, 11, 255};
+                label_col = {253, 230, 138, 255};
+            } else if (p.kind == mall::PortalKind::BathroomShortcut) {
+                fill_col = {17, 94, 89, 200};
+                border_col = {45, 212, 191, 255};
+                label_col = {153, 246, 228, 255};
+            }
+            SDL_SetRenderDrawColor(renderer, fill_col.r, fill_col.g, fill_col.b, fill_col.a);
             SDL_RenderFillRect(renderer, &door);
-            SDL_SetRenderDrawColor(renderer, 96, 165, 250, 255);
+            SDL_SetRenderDrawColor(renderer, border_col.r, border_col.g, border_col.b, border_col.a);
             SDL_RenderDrawRect(renderer, &door);
             draw_text(renderer,
                       static_cast<int>(p.x) - 34,
                       static_cast<int>(p.y) - 6,
                       1,
                       p.label,
-                      SDL_Color{191, 219, 254, 255});
+                      label_col);
         }
 
         // Workbench Station
@@ -410,6 +460,30 @@ int main(int argc, char* argv[]) {
                       1,
                       def.name,
                       SDL_Color{226, 232, 240, 255});
+        }
+
+        // World Magazine Pickups
+        for (const mall::WorldMagazinePickup& m : wing.magazines) {
+            if (m.collected) {
+                continue;
+            }
+            const mall::MagazineDef& mdef = mall::get_magazine_def(m.id);
+            SDL_Rect mag_rect{
+                static_cast<int>(m.x) - 9,
+                static_cast<int>(m.y) - 11,
+                18,
+                22
+            };
+            SDL_SetRenderDrawColor(renderer, 147, 51, 234, 255);
+            SDL_RenderFillRect(renderer, &mag_rect);
+            SDL_SetRenderDrawColor(renderer, 233, 213, 255, 255);
+            SDL_RenderDrawRect(renderer, &mag_rect);
+            draw_text(renderer,
+                      static_cast<int>(m.x) - 30,
+                      static_cast<int>(m.y) + 14,
+                      1,
+                      mdef.name,
+                      SDL_Color{233, 213, 255, 255});
         }
 
         // Active Case File Waypoint Beacon (when in matching wing)
@@ -526,18 +600,32 @@ int main(int argc, char* argv[]) {
                       sim.kills());
         draw_text(renderer, 420, 14, 2, stats_buf, SDL_Color{226, 232, 240, 255});
 
-        // Equipped Weapon + Durability Meter
+        // Equipped Weapon + Durability & Evolution Mastery Meter
         const mall::WeaponInstance eq = inventory.equipped();
         const mall::WeaponDef& eq_def = mall::get_weapon_def(eq.id);
-        char wpn_buf[64];
+        char wpn_buf[80];
         if (eq.is_infinite()) {
             std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [INF]", eq_def.name);
+        } else if (eq_def.is_combo && !eq_def.is_evolved && eq_def.max_mastery_kills > 0) {
+            if (eq.is_maxed_combo()) {
+                std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d] MAX",
+                              eq_def.name, eq.durability, eq.max_durability);
+            } else {
+                std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d] %d/%dK",
+                              eq_def.name, eq.durability, eq.max_durability,
+                              eq.mastery_kills, eq_def.max_mastery_kills);
+            }
         } else {
             std::snprintf(wpn_buf, sizeof(wpn_buf), "WPN: %s [%d/%d]",
                           eq_def.name, eq.durability, eq.max_durability);
         }
-        draw_text(renderer, 420, 34, 2, wpn_buf,
-                  eq_def.is_combo ? SDL_Color{250, 204, 21, 255} : SDL_Color{56, 189, 248, 255});
+        SDL_Color wpn_col{56, 189, 248, 255};
+        if (eq_def.is_evolved) {
+            wpn_col = SDL_Color{217, 70, 239, 255};
+        } else if (eq_def.is_combo) {
+            wpn_col = SDL_Color{250, 204, 21, 255};
+        }
+        draw_text(renderer, 420, 34, 2, wpn_buf, wpn_col);
 
         // Active Case Summary on Top Right
         if (active_case) {
