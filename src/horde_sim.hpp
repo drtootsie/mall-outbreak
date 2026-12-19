@@ -25,6 +25,7 @@ struct Zombie {
     float vy = 0.0f;
     float hp = 100.0f;
     float hit_flash_timer = 0.0f;
+    bool red_eyed = false;
 };
 
 struct Survivor {
@@ -36,6 +37,9 @@ struct Survivor {
     float radius = 14.0f;
     float melee_cooldown = 0.0f;
     float melee_swing_timer = 0.0f;
+    float hp = 100.0f;
+    float max_hp = 100.0f;
+    float damage_cooldown = 0.0f;
 };
 
 struct InputState {
@@ -58,6 +62,10 @@ struct HordeConfig {
     float melee_cooldown = 0.28f;
     float melee_swing_duration = 0.14f;
     float hit_flash_duration = 0.12f;
+    float night_speed_multiplier = 1.65f;
+    float night_damage_multiplier = 1.75f;
+    float zombie_base_damage = 12.0f;
+    float survivor_damage_cooldown = 0.6f;
 };
 
 /**
@@ -265,6 +273,24 @@ public:
     const HordeConfig& config() const { return config_; }
     std::size_t kills() const { return kills_; }
 
+    void set_night_mode(bool is_night) {
+        if (night_mode_ == is_night) {
+            return;
+        }
+        night_mode_ = is_night;
+        for (Zombie& z : zombies_) {
+            z.red_eyed = night_mode_;
+        }
+    }
+
+    bool night_mode() const { return night_mode_; }
+    float active_zombie_speed() const {
+        return config_.zombie_speed * (night_mode_ ? config_.night_speed_multiplier : 1.0f);
+    }
+    float active_zombie_damage() const {
+        return config_.zombie_base_damage * (night_mode_ ? config_.night_damage_multiplier : 1.0f);
+    }
+
 private:
     void update_survivor(float dt, const InputState& input) {
         if (survivor_.melee_cooldown > 0.0f) {
@@ -272,6 +298,9 @@ private:
         }
         if (survivor_.melee_swing_timer > 0.0f) {
             survivor_.melee_swing_timer = std::max(0.0f, survivor_.melee_swing_timer - dt);
+        }
+        if (survivor_.damage_cooldown > 0.0f) {
+            survivor_.damage_cooldown = std::max(0.0f, survivor_.damage_cooldown - dt);
         }
 
         float mx = input.move_x;
@@ -301,8 +330,10 @@ private:
     void update_zombies_motion(float dt) {
         const float damp = std::exp(-config_.knockback_damping * dt);
         const float stop_dist = survivor_.radius + config_.zombie_radius;
+        const float move_speed = active_zombie_speed();
 
         for (Zombie& z : zombies_) {
+            z.red_eyed = night_mode_;
             if (z.hit_flash_timer > 0.0f) {
                 z.hit_flash_timer = std::max(0.0f, z.hit_flash_timer - dt);
             }
@@ -311,8 +342,8 @@ private:
             const float to_py = survivor_.y - z.y;
             const float dist = std::hypot(to_px, to_py);
             if (dist > stop_dist) {
-                z.x += (to_px / dist) * config_.zombie_speed * dt;
-                z.y += (to_py / dist) * config_.zombie_speed * dt;
+                z.x += (to_px / dist) * move_speed * dt;
+                z.y += (to_py / dist) * move_speed * dt;
             }
 
             z.x += z.vx * dt;
@@ -371,11 +402,13 @@ private:
         const float z_min_y = bounds_.min_y + config_.zombie_radius;
         const float z_max_y = bounds_.max_y - config_.zombie_radius;
 
+        bool contacted_player = false;
         for (Zombie& z : zombies_) {
             const float dx = z.x - survivor_.x;
             const float dy = z.y - survivor_.y;
             const float d_sq = dx * dx + dy * dy;
             if (d_sq < player_sep_sq && d_sq > 1e-6f) {
+                contacted_player = true;
                 const float d = std::sqrt(d_sq);
                 const float push = player_sep - d;
                 z.x += (dx / d) * push;
@@ -383,6 +416,10 @@ private:
             }
             z.x = std::clamp(z.x, z_min_x, z_max_x);
             z.y = std::clamp(z.y, z_min_y, z_max_y);
+        }
+        if (contacted_player && survivor_.damage_cooldown <= 0.0f && survivor_.hp > 0.0f) {
+            survivor_.hp = std::max(0.0f, survivor_.hp - active_zombie_damage());
+            survivor_.damage_cooldown = config_.survivor_damage_cooldown;
         }
     }
 
@@ -393,6 +430,7 @@ private:
     std::vector<Zombie> zombies_;
     std::vector<std::size_t> scratch_hits_;
     std::size_t kills_ = 0;
+    bool night_mode_ = false;
 };
 
 } // namespace mall
