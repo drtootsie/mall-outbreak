@@ -4,7 +4,7 @@ Inspired by *Dead Rising 1*, *Dead Rising 2*, and *Off the Record*.
 
 ## 1. Horde Engine & Mall World
 - [x] **Spatial-Hash Zombie Horde (300–600+):** Contiguous entity array + grid partitioning for 60 FPS crowd simulation and knockback.
-- [ ] **72-Hour Mall Countdown Clock:** Real-time day/night cycle where zombies become faster, red-eyed, and deadlier after 7 PM.
+- [x] **72-Hour Mall Countdown Clock:** Real-time day/night cycle where zombies become faster, red-eyed, and deadlier after 7 PM.
 - [ ] **Multi-Wing Mall Map:** *Entrance Plaza*, *Food Court*, *Hardware Store*, *Sporting Goods*, *Toy Plaza*, *Security Room*, and *Rooftop Helipad*.
 - [ ] **Maintenance Tunnels & Shortcuts:** Underground vehicle/cart tunnels connecting wings and secret shortcuts behind bathrooms.
 
