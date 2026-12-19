@@ -150,8 +150,23 @@ private:
  */
 class HordeSim {
 public:
+    struct MeleeProfile {
+        float range = 78.0f;
+        float cos_half_angle = 0.35f;
+        float damage = 50.0f;
+        float knockback = 420.0f;
+        float cooldown = 0.28f;
+    };
+
     explicit HordeSim(WorldBounds bounds = WorldBounds{}, HordeConfig config = HordeConfig{})
         : bounds_(bounds), config_(config) {
+        melee_profile_ = MeleeProfile{
+            config_.melee_range,
+            config_.melee_cos_half_angle,
+            config_.melee_damage,
+            config_.melee_knockback,
+            config_.melee_cooldown
+        };
         grid_.init(bounds_, config_.cell_size);
         survivor_.x = 0.5f * (bounds_.min_x + bounds_.max_x);
         survivor_.y = 0.5f * (bounds_.min_y + bounds_.max_y);
@@ -187,6 +202,7 @@ public:
     }
 
     void step(float dt, const InputState& input) {
+        last_melee_hits_ = 0;
         if (dt <= 0.0f) {
             return;
         }
@@ -204,11 +220,11 @@ public:
     }
 
     std::size_t perform_melee() {
-        survivor_.melee_cooldown = config_.melee_cooldown;
+        survivor_.melee_cooldown = melee_profile_.cooldown;
         survivor_.melee_swing_timer = config_.melee_swing_duration;
 
         scratch_hits_.clear();
-        const float r = config_.melee_range;
+        const float r = melee_profile_.range;
         const float r_sq = r * r;
         const float point_blank_sq = (survivor_.radius + config_.zombie_radius + 8.0f) *
                                      (survivor_.radius + config_.zombie_radius + 8.0f);
@@ -228,14 +244,14 @@ public:
             }
             const float d = std::sqrt(d_sq);
             const float dot = (dx / d) * survivor_.facing_x + (dy / d) * survivor_.facing_y;
-            if (dot >= config_.melee_cos_half_angle) {
+            if (dot >= melee_profile_.cos_half_angle) {
                 scratch_hits_.push_back(idx);
             }
         });
 
         for (std::size_t idx : scratch_hits_) {
             Zombie& z = zombies_[idx];
-            z.hp -= config_.melee_damage;
+            z.hp -= melee_profile_.damage;
             z.hit_flash_timer = config_.hit_flash_duration;
 
             float dx = z.x - survivor_.x;
@@ -246,8 +262,8 @@ public:
                 dy = survivor_.facing_y;
                 d = 1.0f;
             }
-            z.vx += (dx / d) * config_.melee_knockback;
-            z.vy += (dy / d) * config_.melee_knockback;
+            z.vx += (dx / d) * melee_profile_.knockback;
+            z.vy += (dy / d) * melee_profile_.knockback;
         }
 
         // Compact dead zombies (swap-and-pop) to keep contiguous array dense.
@@ -261,7 +277,8 @@ public:
                 ++i;
             }
         }
-        return scratch_hits_.size();
+        last_melee_hits_ = scratch_hits_.size();
+        return last_melee_hits_;
     }
 
     const Survivor& survivor() const { return survivor_; }
@@ -271,6 +288,9 @@ public:
     const SpatialHashGrid& grid() const { return grid_; }
     const WorldBounds& bounds() const { return bounds_; }
     const HordeConfig& config() const { return config_; }
+    void set_melee_profile(const MeleeProfile& profile) { melee_profile_ = profile; }
+    const MeleeProfile& melee_profile() const { return melee_profile_; }
+    std::size_t last_melee_hits() const { return last_melee_hits_; }
     std::size_t kills() const { return kills_; }
 
     void set_night_mode(bool is_night) {
@@ -425,11 +445,13 @@ private:
 
     WorldBounds bounds_{};
     HordeConfig config_{};
+    MeleeProfile melee_profile_{};
     SpatialHashGrid grid_{};
     Survivor survivor_{};
     std::vector<Zombie> zombies_;
     std::vector<std::size_t> scratch_hits_;
     std::size_t kills_ = 0;
+    std::size_t last_melee_hits_ = 0;
     bool night_mode_ = false;
 };
 

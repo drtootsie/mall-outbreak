@@ -1,0 +1,316 @@
+#pragma once
+
+#include "horde_sim.hpp"
+#include "weapons.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+#include <vector>
+
+namespace mall {
+
+enum class WingId {
+    EntrancePlaza = 0,
+    FoodCourt,
+    HardwareStore,
+    SportingGoods,
+    ToyPlaza,
+    SecurityRoom,
+    RooftopHelipad
+};
+
+struct RgbColor {
+    uint8_t r = 42;
+    uint8_t g = 34;
+    uint8_t b = 40;
+};
+
+struct ZonePortal {
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 26.0f;
+    WingId target_wing = WingId::EntrancePlaza;
+    float arrival_x = 640.0f;
+    float arrival_y = 360.0f;
+    const char* label = "";
+};
+
+struct WingState {
+    WingId id = WingId::EntrancePlaza;
+    const char* name = "ENTRANCE PLAZA";
+    const char* short_label = "PLAZA";
+    RgbColor floor_day{42, 34, 40};
+    RgbColor floor_night{32, 20, 28};
+    bool has_workbench = false;
+    float workbench_x = 0.0f;
+    float workbench_y = 0.0f;
+    int target_horde_size = 360;
+    std::vector<ZonePortal> portals;
+    std::vector<WorldWeaponPickup> pickups;
+};
+
+/**
+ * @brief Multi-wing mall map managing the 7 mall zones, portals, workbenches, and wing pickups.
+ */
+class MallMap {
+public:
+    static constexpr std::size_t kWingCount = 7;
+
+    MallMap() { reset_default_layout(); }
+
+    void reset_default_layout() {
+        current_wing_ = WingId::EntrancePlaza;
+        portal_cooldown_ = 0.0f;
+
+        // 0: Entrance Plaza
+        {
+            WingState& w = wings_[0];
+            w.id = WingId::EntrancePlaza;
+            w.name = "ENTRANCE PLAZA";
+            w.short_label = "PLAZA";
+            w.floor_day = {44, 36, 46};
+            w.floor_night = {30, 18, 28};
+            w.has_workbench = true;
+            w.workbench_x = 200.0f;
+            w.workbench_y = 560.0f;
+            w.target_horde_size = 360;
+            w.portals = {
+                {  68.0f, 370.0f, 26.0f, WingId::HardwareStore, 1150.0f, 370.0f, "HARDWARE"},
+                {1212.0f, 370.0f, 26.0f, WingId::FoodCourt,      130.0f, 370.0f, "FOOD COURT"},
+                { 340.0f,  90.0f, 26.0f, WingId::SportingGoods,  640.0f, 595.0f, "SPORTING"},
+                { 940.0f,  90.0f, 26.0f, WingId::ToyPlaza,       640.0f, 595.0f, "TOY PLAZA"},
+                { 640.0f, 652.0f, 26.0f, WingId::SecurityRoom,   640.0f, 145.0f, "SECURITY"},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::BaseballBat, 480.0f, 280.0f),
+                WorldWeaponPickup::spawn(WeaponId::TrafficCone, 780.0f, 440.0f),
+                WorldWeaponPickup::spawn(WeaponId::Guitar,      320.0f, 510.0f),
+            };
+        }
+
+        // 1: Food Court
+        {
+            WingState& w = wings_[1];
+            w.id = WingId::FoodCourt;
+            w.name = "FOOD COURT";
+            w.short_label = "FOOD";
+            w.floor_day = {52, 40, 34};
+            w.floor_night = {36, 22, 20};
+            w.has_workbench = false;
+            w.target_horde_size = 400;
+            w.portals = {
+                { 68.0f, 370.0f, 26.0f, WingId::EntrancePlaza, 1150.0f, 370.0f, "PLAZA"},
+                {640.0f,  90.0f, 26.0f, WingId::ToyPlaza,      1150.0f, 370.0f, "TOY PLAZA"},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::PropaneTank, 920.0f, 240.0f),
+                WorldWeaponPickup::spawn(WeaponId::TikiTorch,   760.0f, 480.0f),
+                WorldWeaponPickup::spawn(WeaponId::TrafficCone, 420.0f, 260.0f),
+            };
+        }
+
+        // 2: Hardware Store
+        {
+            WingState& w = wings_[2];
+            w.id = WingId::HardwareStore;
+            w.name = "HARDWARE STORE";
+            w.short_label = "HARDW";
+            w.floor_day = {38, 44, 48};
+            w.floor_night = {24, 24, 30};
+            w.has_workbench = true;
+            w.workbench_x = 260.0f;
+            w.workbench_y = 220.0f;
+            w.target_horde_size = 320;
+            w.portals = {
+                {1212.0f, 370.0f, 26.0f, WingId::EntrancePlaza, 130.0f, 370.0f, "PLAZA"},
+                { 640.0f,  90.0f, 26.0f, WingId::SportingGoods, 130.0f, 370.0f, "SPORTING"},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::Chainsaw,   420.0f, 240.0f),
+                WorldWeaponPickup::spawn(WeaponId::Lawnmower,  620.0f, 480.0f),
+                WorldWeaponPickup::spawn(WeaponId::Battery,    340.0f, 340.0f),
+                WorldWeaponPickup::spawn(WeaponId::Leafblower, 840.0f, 280.0f),
+                WorldWeaponPickup::spawn(WeaponId::Pitchfork,  960.0f, 520.0f),
+            };
+        }
+
+        // 3: Sporting Goods
+        {
+            WingState& w = wings_[3];
+            w.id = WingId::SportingGoods;
+            w.name = "SPORTING GOODS";
+            w.short_label = "SPORT";
+            w.floor_day = {34, 48, 42};
+            w.floor_night = {20, 28, 26};
+            w.has_workbench = false;
+            w.target_horde_size = 340;
+            w.portals = {
+                { 640.0f, 652.0f, 26.0f, WingId::EntrancePlaza, 340.0f, 145.0f, "PLAZA"},
+                {  68.0f, 370.0f, 26.0f, WingId::HardwareStore, 640.0f, 145.0f, "HARDWARE"},
+                {1212.0f, 370.0f, 26.0f, WingId::ToyPlaza,      130.0f, 370.0f, "TOY PLAZA"},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::BaseballBat,  420.0f, 260.0f),
+                WorldWeaponPickup::spawn(WeaponId::KayakPaddle,  760.0f, 240.0f),
+                WorldWeaponPickup::spawn(WeaponId::BoxingGloves, 540.0f, 460.0f),
+                WorldWeaponPickup::spawn(WeaponId::BowlingBall,  880.0f, 440.0f),
+            };
+        }
+
+        // 4: Toy Plaza
+        {
+            WingState& w = wings_[4];
+            w.id = WingId::ToyPlaza;
+            w.name = "TOY PLAZA";
+            w.short_label = "TOYS";
+            w.floor_day = {48, 36, 54};
+            w.floor_night = {30, 20, 36};
+            w.has_workbench = false;
+            w.target_horde_size = 420;
+            w.portals = {
+                { 640.0f, 652.0f, 26.0f, WingId::EntrancePlaza,  940.0f, 145.0f, "PLAZA"},
+                {  68.0f, 370.0f, 26.0f, WingId::SportingGoods, 1150.0f, 370.0f, "SPORTING"},
+                {1212.0f, 370.0f, 26.0f, WingId::FoodCourt,      640.0f, 145.0f, "FOOD COURT"},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::Guitar,      520.0f, 300.0f),
+                WorldWeaponPickup::spawn(WeaponId::BowlingBall, 760.0f, 360.0f),
+                WorldWeaponPickup::spawn(WeaponId::TrafficCone, 360.0f, 480.0f),
+            };
+        }
+
+        // 5: Security Room
+        {
+            WingState& w = wings_[5];
+            w.id = WingId::SecurityRoom;
+            w.name = "SECURITY ROOM";
+            w.short_label = "SECUR";
+            w.floor_day = {30, 38, 52};
+            w.floor_night = {18, 22, 34};
+            w.has_workbench = true;
+            w.workbench_x = 240.0f;
+            w.workbench_y = 220.0f;
+            w.target_horde_size = 80;
+            w.portals = {
+                { 640.0f,  90.0f, 26.0f, WingId::EntrancePlaza,  640.0f, 595.0f, "PLAZA"},
+                {1212.0f, 370.0f, 26.0f, WingId::RooftopHelipad, 130.0f, 370.0f, "HELIPAD"},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::Shotgun,    480.0f, 240.0f),
+                WorldWeaponPickup::spawn(WeaponId::BowieKnife, 820.0f, 320.0f),
+                WorldWeaponPickup::spawn(WeaponId::Battery,    360.0f, 480.0f),
+            };
+        }
+
+        // 6: Rooftop Helipad
+        {
+            WingState& w = wings_[6];
+            w.id = WingId::RooftopHelipad;
+            w.name = "ROOFTOP HELIPAD";
+            w.short_label = "HELIPAD";
+            w.floor_day = {38, 42, 46};
+            w.floor_night = {20, 22, 26};
+            w.has_workbench = false;
+            w.target_horde_size = 300;
+            w.portals = {
+                {68.0f, 370.0f, 26.0f, WingId::SecurityRoom, 1150.0f, 370.0f, "SECURITY"},
+            };
+            w.pickups = {
+                WorldWeaponPickup::spawn(WeaponId::PropaneTank, 900.0f, 220.0f),
+                WorldWeaponPickup::spawn(WeaponId::Chainsaw,    900.0f, 500.0f),
+            };
+        }
+    }
+
+    WingId current_wing_id() const { return current_wing_; }
+    const WingState& current_wing() const { return wing(current_wing_); }
+    WingState& current_wing_mut() { return wing_mut(current_wing_); }
+
+    const WingState& wing(WingId id) const {
+        return wings_[static_cast<std::size_t>(id)];
+    }
+
+    WingState& wing_mut(WingId id) {
+        return wings_[static_cast<std::size_t>(id)];
+    }
+
+    const std::array<WingState, kWingCount>& wings() const { return wings_; }
+
+    void update_cooldown(float dt) {
+        if (portal_cooldown_ > 0.0f) {
+            portal_cooldown_ = std::max(0.0f, portal_cooldown_ - dt);
+        }
+    }
+
+    const ZonePortal* find_nearby_portal(float x, float y, float extra_radius = 12.0f) const {
+        const WingState& w = current_wing();
+        for (const ZonePortal& p : w.portals) {
+            const float r = p.radius + extra_radius;
+            const float dx = x - p.x;
+            const float dy = y - p.y;
+            if (dx * dx + dy * dy <= r * r) {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
+
+    bool is_near_workbench(float x, float y, float max_dist = 56.0f) const {
+        const WingState& w = current_wing();
+        if (!w.has_workbench) {
+            return false;
+        }
+        const float dx = x - w.workbench_x;
+        const float dy = y - w.workbench_y;
+        return (dx * dx + dy * dy) <= (max_dist * max_dist);
+    }
+
+    WorldWeaponPickup* find_nearby_pickup(float x, float y, float max_dist = 46.0f) {
+        WingState& w = current_wing_mut();
+        WorldWeaponPickup* best = nullptr;
+        float best_d_sq = max_dist * max_dist;
+        for (WorldWeaponPickup& p : w.pickups) {
+            if (p.collected) {
+                continue;
+            }
+            const float dx = x - p.x;
+            const float dy = y - p.y;
+            const float d_sq = dx * dx + dy * dy;
+            if (d_sq <= best_d_sq) {
+                best_d_sq = d_sq;
+                best = &p;
+            }
+        }
+        return best;
+    }
+
+    bool try_transition(float& survivor_x, float& survivor_y, bool force = false) {
+        if (!force && portal_cooldown_ > 0.0f) {
+            return false;
+        }
+        const ZonePortal* portal = find_nearby_portal(survivor_x, survivor_y, 6.0f);
+        if (!portal) {
+            return false;
+        }
+        current_wing_ = portal->target_wing;
+        survivor_x = portal->arrival_x;
+        survivor_y = portal->arrival_y;
+        portal_cooldown_ = 0.75f;
+        return true;
+    }
+
+    bool location_matches_current_wing(std::string_view location) const {
+        return location == current_wing().name;
+    }
+
+private:
+    std::array<WingState, kWingCount> wings_{};
+    WingId current_wing_ = WingId::EntrancePlaza;
+    float portal_cooldown_ = 0.0f;
+};
+
+} // namespace mall
