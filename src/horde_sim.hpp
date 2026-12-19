@@ -1,9 +1,13 @@
 #pragma once
 
+#include "blenders.hpp"
+#include "vehicles.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace mall {
@@ -158,6 +162,28 @@ public:
         float cooldown = 0.28f;
     };
 
+    struct JuiceBuffState {
+        float quickstep_timer = 0.0f;
+        float spitfire_timer = 0.0f;
+        float nectar_timer = 0.0f;
+        float fire_breath_visual_timer = 0.0f;
+        float speed_multiplier = 1.55f;
+    };
+
+    struct QueenBee {
+        float x = 0.0f;
+        float y = 0.0f;
+        float orbit_angle = 0.0f;
+        float sting_cooldown = 0.0f;
+    };
+
+    struct MountedVehicle {
+        VehicleId id = VehicleId::ShoppingCart;
+        int durability = 0;
+        int max_durability = 0;
+        float ram_cooldown = 0.0f;
+    };
+
     explicit HordeSim(WorldBounds bounds = WorldBounds{}, HordeConfig config = HordeConfig{})
         : bounds_(bounds), config_(config) {
         melee_profile_ = MeleeProfile{
@@ -170,6 +196,7 @@ public:
         grid_.init(bounds_, config_.cell_size);
         survivor_.x = 0.5f * (bounds_.min_x + bounds_.max_x);
         survivor_.y = 0.5f * (bounds_.min_y + bounds_.max_y);
+        base_survivor_radius_ = survivor_.radius;
     }
 
     void spawn_ring(int count, float base_radius = 220.0f, float ring_spacing = 36.0f, float hp = 100.0f) {
@@ -203,15 +230,26 @@ public:
 
     void step(float dt, const InputState& input) {
         last_melee_hits_ = 0;
+        last_fire_breath_hits_ = 0;
+        last_queen_bee_kills_ = 0;
+        last_vehicle_ram_hits_ = 0;
+        last_vehicle_broke_ = false;
         if (dt <= 0.0f) {
             return;
         }
-        update_survivor(dt, input);
+        update_juice_buffs(dt);
+        const bool moving = update_survivor(dt, input);
         update_zombies_motion(dt);
         for (int iter = 0; iter < 2; ++iter) {
             grid_.rebuild(zombies_);
             resolve_zombie_collisions();
             resolve_player_collisions();
+        }
+        if (mounted_vehicle_.has_value()) {
+            update_vehicle_ram(dt, moving);
+        }
+        if (has_nectar()) {
+            update_queen_bees(dt);
         }
         if (input.melee_pressed && survivor_.melee_cooldown <= 0.0f) {
             perform_melee();
@@ -220,66 +258,105 @@ public:
     }
 
     std::size_t perform_melee() {
-        survivor_.melee_cooldown = melee_profile_.cooldown;
-        survivor_.melee_swing_timer = config_.melee_swing_duration;
-
-        scratch_hits_.clear();
-        const float r = melee_profile_.range;
-        const float r_sq = r * r;
-        const float point_blank_sq = (survivor_.radius + config_.zombie_radius + 8.0f) *
-                                     (survivor_.radius + config_.zombie_radius + 8.0f);
-
-        grid_.query_aabb(survivor_.x - r, survivor_.y - r, survivor_.x + r, survivor_.y + r,
-                         [&](std::size_t idx) {
-            const Zombie& z = zombies_[idx];
-            const float dx = z.x - survivor_.x;
-            const float dy = z.y - survivor_.y;
-            const float d_sq = dx * dx + dy * dy;
-            if (d_sq > r_sq) {
-                return;
+        const float cd_scale = has_quickstep() ? 0.85f : 1.0f;
+        if (mounted_vehicle_.has_value()) {
+            const VehicleDef& vdef = get_vehicle_def(mounted_vehicle_->id);
+            survivor_.melee_cooldown = 0.24f * cd_scale;
+            survivor_.melee_swing_timer = config_.melee_swing_duration;
+            const float rev_range = vdef.radius + config_.zombie_radius + vdef.ram_reach_bonus + 28.0f;
+            const float rev_cos = vdef.has_side_blades ? -0.60f : 0.15f;
+            last_melee_hits_ = apply_cone_damage(rev_range, rev_cos, vdef.ram_damage, vdef.ram_knockback);
+            if (last_melee_hits_ > 0) {
+                consume_vehicle_durability(1);
             }
-            if (d_sq <= point_blank_sq) {
-                scratch_hits_.push_back(idx);
-                return;
-            }
-            const float d = std::sqrt(d_sq);
-            const float dot = (dx / d) * survivor_.facing_x + (dy / d) * survivor_.facing_y;
-            if (dot >= melee_profile_.cos_half_angle) {
-                scratch_hits_.push_back(idx);
-            }
-        });
-
-        for (std::size_t idx : scratch_hits_) {
-            Zombie& z = zombies_[idx];
-            z.hp -= melee_profile_.damage;
-            z.hit_flash_timer = config_.hit_flash_duration;
-
-            float dx = z.x - survivor_.x;
-            float dy = z.y - survivor_.y;
-            float d = std::hypot(dx, dy);
-            if (d < 1e-4f) {
-                dx = survivor_.facing_x;
-                dy = survivor_.facing_y;
-                d = 1.0f;
-            }
-            z.vx += (dx / d) * melee_profile_.knockback;
-            z.vy += (dy / d) * melee_profile_.knockback;
+        } else {
+            survivor_.melee_cooldown = melee_profile_.cooldown * cd_scale;
+            survivor_.melee_swing_timer = config_.melee_swing_duration;
+            last_melee_hits_ = apply_cone_damage(
+                melee_profile_.range,
+                melee_profile_.cos_half_angle,
+                melee_profile_.damage,
+                melee_profile_.knockback);
         }
 
-        // Compact dead zombies (swap-and-pop) to keep contiguous array dense.
-        std::size_t i = 0;
-        while (i < zombies_.size()) {
-            if (zombies_[i].hp <= 0.0f) {
-                zombies_[i] = zombies_.back();
-                zombies_.pop_back();
-                ++kills_;
-            } else {
-                ++i;
-            }
+        if (has_spitfire()) {
+            juice_buffs_.fire_breath_visual_timer = 0.22f;
+            last_fire_breath_hits_ = apply_cone_damage(195.0f, 0.55f, 135.0f, 520.0f);
         }
-        last_melee_hits_ = scratch_hits_.size();
+
         return last_melee_hits_;
     }
+
+    void consume_food(FoodId food) {
+        const FoodDef& def = get_food_def(food);
+        survivor_.hp = std::min(survivor_.max_hp, survivor_.hp + def.heal_amount);
+    }
+
+    void drink_juice(JuiceId juice) {
+        const JuiceDef& def = get_juice_def(juice);
+        survivor_.hp = std::min(survivor_.max_hp, survivor_.hp + def.heal_amount);
+        switch (juice) {
+            case JuiceId::Quickstep:
+                juice_buffs_.quickstep_timer = def.duration;
+                juice_buffs_.speed_multiplier = def.speed_multiplier;
+                break;
+            case JuiceId::Spitfire:
+                juice_buffs_.spitfire_timer = def.duration;
+                break;
+            case JuiceId::Nectar:
+                juice_buffs_.nectar_timer = def.duration;
+                spawn_queen_bees(def.queen_bee_count);
+                break;
+        }
+    }
+
+    bool mount_vehicle(VehicleId id, int durability, int max_durability) {
+        if (mounted_vehicle_.has_value() || durability <= 0) {
+            return false;
+        }
+        const VehicleDef& def = get_vehicle_def(id);
+        mounted_vehicle_ = MountedVehicle{id, durability, std::max(durability, max_durability), 0.0f};
+        survivor_.radius = def.radius;
+        return true;
+    }
+
+    std::optional<WorldVehicle> dismount_vehicle() {
+        if (!mounted_vehicle_.has_value()) {
+            return std::nullopt;
+        }
+        const MountedVehicle mv = *mounted_vehicle_;
+        mounted_vehicle_.reset();
+        survivor_.radius = base_survivor_radius_;
+        return WorldVehicle{
+            mv.id,
+            survivor_.x,
+            survivor_.y,
+            mv.durability,
+            mv.max_durability,
+            survivor_.facing_x,
+            survivor_.facing_y,
+            mv.durability <= 0
+        };
+    }
+
+    bool is_mounted() const { return mounted_vehicle_.has_value(); }
+    const std::optional<MountedVehicle>& mounted_vehicle() const { return mounted_vehicle_; }
+
+    float effective_survivor_speed() const {
+        float spd = mounted_vehicle_.has_value()
+                        ? get_vehicle_def(mounted_vehicle_->id).speed
+                        : survivor_.speed;
+        if (has_quickstep()) {
+            spd *= mounted_vehicle_.has_value() ? 1.15f : juice_buffs_.speed_multiplier;
+        }
+        return spd;
+    }
+
+    const JuiceBuffState& juice_buffs() const { return juice_buffs_; }
+    const std::vector<QueenBee>& queen_bees() const { return queen_bees_; }
+    bool has_quickstep() const { return juice_buffs_.quickstep_timer > 0.0f; }
+    bool has_spitfire() const { return juice_buffs_.spitfire_timer > 0.0f; }
+    bool has_nectar() const { return juice_buffs_.nectar_timer > 0.0f; }
 
     const Survivor& survivor() const { return survivor_; }
     Survivor& survivor_mut() { return survivor_; }
@@ -291,6 +368,10 @@ public:
     void set_melee_profile(const MeleeProfile& profile) { melee_profile_ = profile; }
     const MeleeProfile& melee_profile() const { return melee_profile_; }
     std::size_t last_melee_hits() const { return last_melee_hits_; }
+    std::size_t last_fire_breath_hits() const { return last_fire_breath_hits_; }
+    std::size_t last_queen_bee_kills() const { return last_queen_bee_kills_; }
+    std::size_t last_vehicle_ram_hits() const { return last_vehicle_ram_hits_; }
+    bool last_vehicle_broke() const { return last_vehicle_broke_; }
     std::size_t kills() const { return kills_; }
 
     void set_night_mode(bool is_night) {
@@ -312,7 +393,213 @@ public:
     }
 
 private:
-    void update_survivor(float dt, const InputState& input) {
+    std::size_t compact_dead_zombies() {
+        std::size_t killed = 0;
+        std::size_t i = 0;
+        while (i < zombies_.size()) {
+            if (zombies_[i].hp <= 0.0f) {
+                zombies_[i] = zombies_.back();
+                zombies_.pop_back();
+                ++kills_;
+                ++killed;
+            } else {
+                ++i;
+            }
+        }
+        return killed;
+    }
+
+    std::size_t apply_cone_damage(float range, float cos_half_angle, float damage, float knockback) {
+        scratch_hits_.clear();
+        const float r_sq = range * range;
+        const float point_blank_sq = (survivor_.radius + config_.zombie_radius + 8.0f) *
+                                     (survivor_.radius + config_.zombie_radius + 8.0f);
+
+        grid_.query_aabb(survivor_.x - range, survivor_.y - range,
+                         survivor_.x + range, survivor_.y + range,
+                         [&](std::size_t idx) {
+            const Zombie& z = zombies_[idx];
+            const float dx = z.x - survivor_.x;
+            const float dy = z.y - survivor_.y;
+            const float d_sq = dx * dx + dy * dy;
+            if (d_sq > r_sq) {
+                return;
+            }
+            if (d_sq <= point_blank_sq) {
+                scratch_hits_.push_back(idx);
+                return;
+            }
+            const float d = std::sqrt(d_sq);
+            const float dot = (dx / d) * survivor_.facing_x + (dy / d) * survivor_.facing_y;
+            if (dot >= cos_half_angle) {
+                scratch_hits_.push_back(idx);
+            }
+        });
+
+        for (std::size_t idx : scratch_hits_) {
+            Zombie& z = zombies_[idx];
+            z.hp -= damage;
+            z.hit_flash_timer = config_.hit_flash_duration;
+
+            float dx = z.x - survivor_.x;
+            float dy = z.y - survivor_.y;
+            float d = std::hypot(dx, dy);
+            if (d < 1e-4f) {
+                dx = survivor_.facing_x;
+                dy = survivor_.facing_y;
+                d = 1.0f;
+            }
+            z.vx += (dx / d) * knockback;
+            z.vy += (dy / d) * knockback;
+        }
+
+        compact_dead_zombies();
+        return scratch_hits_.size();
+    }
+
+    void update_juice_buffs(float dt) {
+        if (juice_buffs_.quickstep_timer > 0.0f) {
+            juice_buffs_.quickstep_timer = std::max(0.0f, juice_buffs_.quickstep_timer - dt);
+        }
+        if (juice_buffs_.spitfire_timer > 0.0f) {
+            juice_buffs_.spitfire_timer = std::max(0.0f, juice_buffs_.spitfire_timer - dt);
+        }
+        if (juice_buffs_.fire_breath_visual_timer > 0.0f) {
+            juice_buffs_.fire_breath_visual_timer = std::max(0.0f, juice_buffs_.fire_breath_visual_timer - dt);
+        }
+        if (juice_buffs_.nectar_timer > 0.0f) {
+            juice_buffs_.nectar_timer = std::max(0.0f, juice_buffs_.nectar_timer - dt);
+            if (juice_buffs_.nectar_timer <= 0.0f) {
+                queen_bees_.clear();
+            }
+        }
+    }
+
+    void spawn_queen_bees(int count) {
+        if (count <= 0) {
+            return;
+        }
+        queen_bees_.clear();
+        queen_bees_.reserve(static_cast<std::size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            const float ang = static_cast<float>(i) * (6.2831853f / static_cast<float>(count));
+            queen_bees_.push_back(QueenBee{
+                survivor_.x + std::cos(ang) * 34.0f,
+                survivor_.y + std::sin(ang) * 34.0f,
+                ang,
+                0.0f
+            });
+        }
+    }
+
+    void update_queen_bees(float dt) {
+        if (queen_bees_.empty()) {
+            return;
+        }
+        const float search_radius = 185.0f;
+        const float search_r_sq = search_radius * search_radius;
+        const float bee_speed = 380.0f;
+
+        for (QueenBee& bee : queen_bees_) {
+            bee.orbit_angle += 3.2f * dt;
+            if (bee.sting_cooldown > 0.0f) {
+                bee.sting_cooldown = std::max(0.0f, bee.sting_cooldown - dt);
+            }
+
+            std::optional<std::size_t> target_idx;
+            float best_d_sq = search_r_sq;
+            grid_.query_aabb(survivor_.x - search_radius, survivor_.y - search_radius,
+                             survivor_.x + search_radius, survivor_.y + search_radius,
+                             [&](std::size_t idx) {
+                const Zombie& z = zombies_[idx];
+                if (z.hp <= 0.0f) {
+                    return;
+                }
+                const float dx = z.x - bee.x;
+                const float dy = z.y - bee.y;
+                const float d_sq = dx * dx + dy * dy;
+                if (d_sq <= best_d_sq) {
+                    best_d_sq = d_sq;
+                    target_idx = idx;
+                }
+            });
+
+            if (target_idx.has_value()) {
+                Zombie& target = zombies_[*target_idx];
+                const float dx = target.x - bee.x;
+                const float dy = target.y - bee.y;
+                const float dist = std::hypot(dx, dy);
+                if (dist > 1.0f) {
+                    const float step_dist = std::min(dist, bee_speed * dt);
+                    bee.x += (dx / dist) * step_dist;
+                    bee.y += (dy / dist) * step_dist;
+                }
+                if (dist <= 22.0f && bee.sting_cooldown <= 0.0f) {
+                    target.hp -= 55.0f;
+                    target.hit_flash_timer = config_.hit_flash_duration;
+                    if (dist > 1e-4f) {
+                        target.vx += (dx / dist) * 180.0f;
+                        target.vy += (dy / dist) * 180.0f;
+                    }
+                    bee.sting_cooldown = 0.35f;
+                }
+            } else {
+                const float goal_x = survivor_.x + std::cos(bee.orbit_angle) * 34.0f;
+                const float goal_y = survivor_.y + std::sin(bee.orbit_angle) * 34.0f;
+                const float dx = goal_x - bee.x;
+                const float dy = goal_y - bee.y;
+                const float dist = std::hypot(dx, dy);
+                if (dist > 1.0f) {
+                    const float step_dist = std::min(dist, bee_speed * dt);
+                    bee.x += (dx / dist) * step_dist;
+                    bee.y += (dy / dist) * step_dist;
+                }
+            }
+        }
+        const std::size_t bee_kills = compact_dead_zombies();
+        if (bee_kills > 0) {
+            last_queen_bee_kills_ += bee_kills;
+            grid_.rebuild(zombies_);
+        }
+    }
+
+    void consume_vehicle_durability(int amount) {
+        if (!mounted_vehicle_.has_value() || amount <= 0) {
+            return;
+        }
+        mounted_vehicle_->durability = std::max(0, mounted_vehicle_->durability - amount);
+        if (mounted_vehicle_->durability == 0) {
+            mounted_vehicle_.reset();
+            survivor_.radius = base_survivor_radius_;
+            last_vehicle_broke_ = true;
+            apply_cone_damage(120.0f, -1.0f, 150.0f, 600.0f);
+            grid_.rebuild(zombies_);
+        }
+    }
+
+    void update_vehicle_ram(float dt, bool moving) {
+        if (!mounted_vehicle_.has_value()) {
+            return;
+        }
+        if (mounted_vehicle_->ram_cooldown > 0.0f) {
+            mounted_vehicle_->ram_cooldown = std::max(0.0f, mounted_vehicle_->ram_cooldown - dt);
+        }
+        if (!moving || mounted_vehicle_->ram_cooldown > 0.0f) {
+            return;
+        }
+        const VehicleDef& vdef = get_vehicle_def(mounted_vehicle_->id);
+        const float ram_range = vdef.radius + config_.zombie_radius + vdef.ram_reach_bonus;
+        const float ram_cos = vdef.has_side_blades ? -1.0f : -0.25f;
+        const std::size_t hits = apply_cone_damage(ram_range, ram_cos, vdef.ram_damage, vdef.ram_knockback);
+        if (hits > 0) {
+            last_vehicle_ram_hits_ = hits;
+            mounted_vehicle_->ram_cooldown = 0.16f;
+            consume_vehicle_durability(1);
+            grid_.rebuild(zombies_);
+        }
+    }
+
+    bool update_survivor(float dt, const InputState& input) {
         if (survivor_.melee_cooldown > 0.0f) {
             survivor_.melee_cooldown = std::max(0.0f, survivor_.melee_cooldown - dt);
         }
@@ -330,10 +617,11 @@ private:
             mx /= mlen;
             my /= mlen;
         }
-        survivor_.x = std::clamp(survivor_.x + mx * survivor_.speed * dt,
+        const float move_speed = effective_survivor_speed();
+        survivor_.x = std::clamp(survivor_.x + mx * move_speed * dt,
                                  bounds_.min_x + survivor_.radius,
                                  bounds_.max_x - survivor_.radius);
-        survivor_.y = std::clamp(survivor_.y + my * survivor_.speed * dt,
+        survivor_.y = std::clamp(survivor_.y + my * move_speed * dt,
                                  bounds_.min_y + survivor_.radius,
                                  bounds_.max_y - survivor_.radius);
 
@@ -345,6 +633,7 @@ private:
             survivor_.facing_x = mx / std::min(mlen, 1.0f);
             survivor_.facing_y = my / std::min(mlen, 1.0f);
         }
+        return mlen > 0.15f;
     }
 
     void update_zombies_motion(float dt) {
@@ -438,7 +727,11 @@ private:
             z.y = std::clamp(z.y, z_min_y, z_max_y);
         }
         if (contacted_player && survivor_.damage_cooldown <= 0.0f && survivor_.hp > 0.0f) {
-            survivor_.hp = std::max(0.0f, survivor_.hp - active_zombie_damage());
+            float dmg = active_zombie_damage();
+            if (mounted_vehicle_.has_value()) {
+                dmg *= (1.0f - get_vehicle_def(mounted_vehicle_->id).damage_reduction);
+            }
+            survivor_.hp = std::max(0.0f, survivor_.hp - dmg);
             survivor_.damage_cooldown = config_.survivor_damage_cooldown;
         }
     }
@@ -448,10 +741,18 @@ private:
     MeleeProfile melee_profile_{};
     SpatialHashGrid grid_{};
     Survivor survivor_{};
+    float base_survivor_radius_ = 14.0f;
     std::vector<Zombie> zombies_;
     std::vector<std::size_t> scratch_hits_;
+    JuiceBuffState juice_buffs_{};
+    std::vector<QueenBee> queen_bees_;
+    std::optional<MountedVehicle> mounted_vehicle_;
     std::size_t kills_ = 0;
     std::size_t last_melee_hits_ = 0;
+    std::size_t last_fire_breath_hits_ = 0;
+    std::size_t last_queen_bee_kills_ = 0;
+    std::size_t last_vehicle_ram_hits_ = 0;
+    bool last_vehicle_broke_ = false;
     bool night_mode_ = false;
 };
 
