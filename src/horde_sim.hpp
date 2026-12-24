@@ -388,6 +388,7 @@ public:
     std::size_t last_vehicle_ram_hits() const { return last_vehicle_ram_hits_; }
     bool last_vehicle_broke() const { return last_vehicle_broke_; }
     std::size_t kills() const { return kills_; }
+    void set_kills(std::size_t kills) { kills_ = kills; }
 
     void set_night_mode(bool is_night) {
         if (night_mode_ == is_night) {

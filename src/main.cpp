@@ -23,6 +23,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include "survivors.hpp"
 #include "vehicles.hpp"
 #include "weapons.hpp"
+#include "xbox_cert.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -32,6 +33,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include <string>
 
 namespace {
+
+std::string get_suspend_save_path() {
+    char* pref = SDL_GetPrefPath("PepperPancoast", "MallOutbreak");
+    if (!pref) {
+        return {};
+    }
+    std::string path(pref);
+    SDL_free(pref);
+    path += "suspend_state.cfg";
+    return path;
+}
 
 SDL_GameController* open_first_controller() {
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
@@ -103,15 +115,42 @@ int main(int argc, char* argv[]) {
     SDL_RenderSetLogicalSize(renderer, 1280, 720);
 
     SDL_GameController* controller = open_first_controller();
+    mall::ControllerCertState cert_controller{};
+    cert_controller.init(controller != nullptr);
 
-    const mall::WorldBounds play_bounds{40.0f, 62.0f, 1240.0f, 680.0f};
+    const mall::SafeZoneMargins tv_safe = mall::compute_tv_safe_zone(1280, 720, 0.05f);
+    const mall::WorldBounds play_bounds{
+        static_cast<float>(tv_safe.left),
+        static_cast<float>(tv_safe.top + 54),
+        static_cast<float>(tv_safe.right),
+        static_cast<float>(tv_safe.bottom - 32)
+    };
     mall::MallMap mall_map;
     mall::WeaponInventory inventory;
     mall::FoodInventory food_inv;
     mall::HordeSim sim(play_bounds);
-    sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
 
     mall::MallClock clock;
+    const std::string suspend_path = get_suspend_save_path();
+    mall::SuspendResumeState resumed_state{};
+    const bool has_resumed_state = mall::load_suspend_state_from_file(suspend_path, resumed_state);
+    if (has_resumed_state) {
+        mall::sanitize_suspend_state(
+            resumed_state,
+            play_bounds.min_x, play_bounds.min_y,
+            play_bounds.max_x, play_bounds.max_y,
+            mall::MallMap::kWingCount);
+        mall_map.set_current_wing(static_cast<mall::WingId>(resumed_state.active_wing_index));
+        sim.survivor_mut().x = resumed_state.survivor_x;
+        sim.survivor_mut().y = resumed_state.survivor_y;
+        sim.survivor_mut().hp = resumed_state.survivor_hp;
+        sim.set_kills(resumed_state.kills);
+        clock.advance_hours(resumed_state.elapsed_hours);
+        clock.set_paused(resumed_state.was_paused);
+    }
+
+    sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+
     mall::CaseManager cases;
     cases.load_default_72h_cases();
     cases.update(clock.elapsed_hours());
@@ -138,8 +177,8 @@ int main(int argc, char* argv[]) {
     bool prev_resolve_held = false;
     bool prev_pause_held = false;
     float pulse_time = 0.0f;
-    std::string status_toast;
-    float status_toast_timer = 0.0f;
+    std::string status_toast = has_resumed_state ? "RESUMED SAVED SESSION" : "";
+    float status_toast_timer = has_resumed_state ? 2.5f : 0.0f;
 
     uint64_t last = SDL_GetPerformanceCounter();
     const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -153,18 +192,51 @@ int main(int argc, char* argv[]) {
         last = now;
         pulse_time += dt;
 
+        auto save_suspend_snapshot = [&]() {
+            mall::SuspendResumeState st{};
+            st.elapsed_hours = clock.elapsed_hours();
+            st.survivor_x = sim.survivor().x;
+            st.survivor_y = sim.survivor().y;
+            st.survivor_hp = sim.survivor().hp;
+            st.kills = sim.kills();
+            st.active_wing_index = static_cast<std::size_t>(mall_map.current_wing_id());
+            st.was_paused = clock.is_paused();
+            mall::save_suspend_state_to_file(suspend_path, st);
+        };
+
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) {
+                save_suspend_snapshot();
                 running = false;
+            } else if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_TERMINATING) {
+                clock.set_paused(true);
+                save_suspend_snapshot();
+            } else if (e.type == SDL_APP_DIDENTERFOREGROUND) {
+                last = SDL_GetPerformanceCounter();
             } else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) {
+                save_suspend_snapshot();
                 running = false;
+            } else if (e.type == SDL_KEYDOWN &&
+                       cert_controller.disconnect_prompt_active &&
+                       (e.key.keysym.sym == SDLK_SPACE || e.key.keysym.sym == SDLK_RETURN)) {
+                if (cert_controller.dismiss_with_keyboard()) {
+                    clock.set_paused(false);
+                }
             } else if (e.type == SDL_CONTROLLERDEVICEADDED && !controller) {
                 controller = SDL_GameControllerOpen(e.cdevice.which);
+                if (controller && cert_controller.on_controller_connected()) {
+                    clock.set_paused(false);
+                    status_toast = "CONTROLLER RECONNECTED";
+                    status_toast_timer = 2.0f;
+                }
             } else if (e.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
                 if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller)) == e.cdevice.which) {
                     SDL_GameControllerClose(controller);
                     controller = open_first_controller();
+                    if (!controller && cert_controller.on_controller_disconnected(clock.is_paused())) {
+                        clock.set_paused(true);
+                    }
                 }
             }
         }
@@ -1057,23 +1129,26 @@ int main(int argc, char* argv[]) {
             static_cast<int>(s.x + s.facing_x * (s.radius + 10.0f)),
             static_cast<int>(s.y + s.facing_y * (s.radius + 10.0f)));
 
-        // Top HUD Strip
-        SDL_Rect top_hud{40, 8, 1200, 48};
+        // Top HUD Strip (10-foot TV safe-zone aligned)
+        const int hud_x = tv_safe.left;
+        const int hud_y = tv_safe.top;
+        const int hud_w = tv_safe.width();
+        SDL_Rect top_hud{hud_x, hud_y, hud_w, 48};
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
         SDL_RenderFillRect(renderer, &top_hud);
 
         const std::string clock_str = clock.format_clock();
         const std::string rem_str = clock.format_remaining();
-        draw_text(renderer, 54, 14, 2, clock_str.c_str(), SDL_Color{248, 250, 252, 255});
-        draw_text(renderer, 54, 34, 2, rem_str.c_str(),
+        draw_text(renderer, hud_x + 12, hud_y + 6, 2, clock_str.c_str(), SDL_Color{248, 250, 252, 255});
+        draw_text(renderer, hud_x + 12, hud_y + 26, 2, rem_str.c_str(),
                   is_night ? SDL_Color{248, 113, 113, 255} : SDL_Color{148, 163, 184, 255});
 
         if (clock.is_paused()) {
-            draw_text(renderer, 270, 24, 2, "PAUSED", SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, hud_x + 224, hud_y + 16, 2, "PAUSED", SDL_Color{250, 204, 21, 255});
         } else if (is_night) {
-            draw_text(renderer, 270, 24, 2, "NIGHT RAGE!", SDL_Color{239, 68, 68, 255});
+            draw_text(renderer, hud_x + 224, hud_y + 16, 2, "NIGHT RAGE!", SDL_Color{239, 68, 68, 255});
         } else {
-            draw_text(renderer, 270, 24, 2, "DAYLIGHT", SDL_Color{74, 222, 128, 255});
+            draw_text(renderer, hud_x + 224, hud_y + 16, 2, "DAYLIGHT", SDL_Color{74, 222, 128, 255});
         }
 
         // Survivor HP Bar, Wing, & PP/Kills
@@ -1083,7 +1158,7 @@ int main(int argc, char* argv[]) {
                       static_cast<int>(std::ceil(s.hp)),
                       cases.total_pp(),
                       sim.kills());
-        draw_text(renderer, 420, 14, 2, stats_buf, SDL_Color{226, 232, 240, 255});
+        draw_text(renderer, hud_x + 368, hud_y + 6, 2, stats_buf, SDL_Color{226, 232, 240, 255});
 
         // Equipped Weapon / Mounted Vehicle + Held Food/Juice + Active Buffs
         char wpn_buf[96];
@@ -1118,7 +1193,7 @@ int main(int argc, char* argv[]) {
                 wpn_col = SDL_Color{250, 204, 21, 255};
             }
         }
-        draw_text(renderer, 420, 34, 2, wpn_buf, wpn_col);
+        draw_text(renderer, hud_x + 368, hud_y + 26, 2, wpn_buf, wpn_col);
 
         // Held Food / Juice & Active Juice Buffs badge below top HUD
         if (!food_inv.empty() || sim.has_quickstep() || sim.has_spitfire() || sim.has_nectar()) {
@@ -1131,68 +1206,70 @@ int main(int argc, char* argv[]) {
                 sim.has_quickstep() ? " [QS]" : "",
                 sim.has_spitfire() ? " [SF]" : "",
                 sim.has_nectar() ? " [NEC]" : "");
-            draw_text(renderer, 48, 66, 2, belt_buf, SDL_Color{103, 232, 249, 255});
+            draw_text(renderer, hud_x + 8, hud_y + 56, 2, belt_buf, SDL_Color{103, 232, 249, 255});
         }
 
         // Active Objective Summary on Top Right (Case, Rescue Scoop, or Safe House Escort)
+        const int obj_x = hud_x + 768;
         const bool showing_scoop = track_scoop_objective && active_scoop != nullptr;
         if (showing_scoop) {
             char scoop_buf[96];
             const float win_left = std::max(0.0f, active_scoop->end_hour - clock.elapsed_hours());
             std::snprintf(scoop_buf, sizeof(scoop_buf), "%s: %s [%.1fH]",
                           active_scoop->code.c_str(), active_scoop->survivor_name.c_str(), win_left);
-            draw_text(renderer, 830, 14, 2, scoop_buf, SDL_Color{45, 212, 191, 255});
+            draw_text(renderer, obj_x, hud_y + 6, 2, scoop_buf, SDL_Color{45, 212, 191, 255});
 
             if (!interact_prompt.empty()) {
-                draw_text(renderer, 830, 34, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, hud_y + 26, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else if (escorts.active_escort_count() > 0) {
                 char esc_buf[64];
                 std::snprintf(esc_buf, sizeof(esc_buf), "ESCORT[%zu] -> SECURITY ROOM",
                               escorts.active_escort_count());
-                draw_text(renderer, 830, 34, 2, esc_buf, SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, hud_y + 26, 2, esc_buf, SDL_Color{74, 222, 128, 255});
             } else {
                 char loc_buf[64];
                 std::snprintf(loc_buf, sizeof(loc_buf), "LOC: %s", active_scoop->location.c_str());
-                draw_text(renderer, 830, 34, 2, loc_buf, SDL_Color{148, 163, 184, 255});
+                draw_text(renderer, obj_x, hud_y + 26, 2, loc_buf, SDL_Color{148, 163, 184, 255});
             }
         } else if (active_case) {
             char case_buf[96];
             const float win_left = std::max(0.0f, active_case->end_hour - clock.elapsed_hours());
             std::snprintf(case_buf, sizeof(case_buf), "%s: %s [%.1fH]",
                           active_case->code.c_str(), active_case->title.c_str(), win_left);
-            draw_text(renderer, 830, 14, 2, case_buf, SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, obj_x, hud_y + 6, 2, case_buf, SDL_Color{250, 204, 21, 255});
 
             if (!interact_prompt.empty()) {
-                draw_text(renderer, 830, 34, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, hud_y + 26, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else if (escorts.active_escort_count() > 0) {
                 char esc_buf[64];
                 std::snprintf(esc_buf, sizeof(esc_buf), "ESCORT[%zu] -> SECURITY ROOM",
                               escorts.active_escort_count());
-                draw_text(renderer, 830, 34, 2, esc_buf, SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, hud_y + 26, 2, esc_buf, SDL_Color{74, 222, 128, 255});
             } else {
                 char loc_buf[64];
                 std::snprintf(loc_buf, sizeof(loc_buf), "LOC: %s", active_case->location.c_str());
-                draw_text(renderer, 830, 34, 2, loc_buf, SDL_Color{148, 163, 184, 255});
+                draw_text(renderer, obj_x, hud_y + 26, 2, loc_buf, SDL_Color{148, 163, 184, 255});
             }
         } else {
             if (!interact_prompt.empty()) {
-                draw_text(renderer, 830, 24, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, hud_y + 16, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else {
                 char summary_buf[64];
                 std::snprintf(summary_buf, sizeof(summary_buf), "CASES:%zu SAVED:%zu",
                               cases.count_by_status(mall::CaseStatus::Completed),
                               escorts.rescued_count());
-                draw_text(renderer, 830, 24, 2, summary_buf, SDL_Color{148, 163, 184, 255});
+                draw_text(renderer, obj_x, hud_y + 16, 2, summary_buf, SDL_Color{148, 163, 184, 255});
             }
         }
 
         if (status_toast_timer > 0.0f && !status_toast.empty()) {
-            draw_text(renderer, 460, 72, 2, status_toast.c_str(), SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, hud_x + 410, hud_y + 62, 2, status_toast.c_str(), SDL_Color{250, 204, 21, 255});
         }
 
-        // Dynamic Otis Radio Transceiver Banner
+        // Dynamic Otis Radio Transceiver Banner (TV safe-zone aligned)
         if (radio.state() != mall::RadioState::Idle) {
-            SDL_Rect rbox{40, 616, 1200, 62};
+            const int rbox_y = tv_safe.bottom - 94;
+            SDL_Rect rbox{hud_x, rbox_y, hud_w, 62};
             SDL_SetRenderDrawColor(renderer, 15, 23, 42, 240);
             SDL_RenderFillRect(renderer, &rbox);
 
@@ -1216,8 +1293,8 @@ int main(int argc, char* argv[]) {
             SDL_RenderDrawRect(renderer, &rbox);
 
             if (radio.state() == mall::RadioState::Interrupted) {
-                draw_text(renderer, 58, 624, 2, "OTIS TRANSCEIVER [SIGNAL LOST]", rborder);
-                draw_text(renderer, 58, 648, 2, "HEY! DON'T CUT ME OFF! CALLING RIGHT BACK...",
+                draw_text(renderer, hud_x + 16, rbox_y + 8, 2, "OTIS TRANSCEIVER [SIGNAL LOST]", rborder);
+                draw_text(renderer, hud_x + 16, rbox_y + 32, 2, "HEY! DON'T CUT ME OFF! CALLING RIGHT BACK...",
                           SDL_Color{248, 250, 252, 255});
             } else if (radio.current_call().has_value()) {
                 const mall::RadioCall& rc = *radio.current_call();
@@ -1225,8 +1302,8 @@ int main(int argc, char* argv[]) {
                 const char* tag = (radio.state() == mall::RadioState::Ringing) ? "RINGING... [Y] ANSWER" : "LIVE";
                 std::snprintf(hdr, sizeof(hdr), "%s [%s] %s - %s",
                               rc.caller.c_str(), tag, rc.code.c_str(), rc.location.c_str());
-                draw_text(renderer, 58, 624, 2, hdr, rborder);
-                draw_text(renderer, 58, 648, 2, rc.message.c_str(), SDL_Color{248, 250, 252, 255});
+                draw_text(renderer, hud_x + 16, rbox_y + 8, 2, hdr, rborder);
+                draw_text(renderer, hud_x + 16, rbox_y + 32, 2, rc.message.c_str(), SDL_Color{248, 250, 252, 255});
             }
         }
 
@@ -1288,11 +1365,24 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Bottom Gamepad-First Controls Bar
-        SDL_Rect bot_hud{40, 686, 1200, 26};
+        // Xbox Certification Controller Disconnect Prompt Overlay
+        if (cert_controller.disconnect_prompt_active) {
+            SDL_Rect modal{320, 260, 640, 176};
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 248);
+            SDL_RenderFillRect(renderer, &modal);
+            SDL_SetRenderDrawColor(renderer, 248, 113, 113, 255);
+            SDL_RenderDrawRect(renderer, &modal);
+            draw_text(renderer, 360, 286, 3, "CONTROLLER DISCONNECTED", SDL_Color{248, 113, 113, 255});
+            draw_text(renderer, 360, 332, 2, "PLEASE RECONNECT YOUR XBOX CONTROLLER", SDL_Color{248, 250, 252, 255});
+            draw_text(renderer, 360, 370, 2, "[SPACE / ENTER] CONTINUE WITH KEYBOARD", SDL_Color{148, 163, 184, 255});
+        }
+
+        // Bottom Gamepad-First Controls Bar (10-foot TV safe-zone aligned)
+        const int bot_y = tv_safe.bottom - 26;
+        SDL_Rect bot_hud{hud_x, bot_y, hud_w, 26};
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
         SDL_RenderFillRect(renderer, &bot_hud);
-        draw_text(renderer, 54, 692, 2,
+        draw_text(renderer, hud_x + 12, bot_y + 6, 2,
                   "[A/X/RT] ATK [B] ACT/RIDE [LT] DRINK [RB] WPN [BACK] FOOD [LB] CASE [Y] WATCH",
                   SDL_Color{148, 163, 184, 255});
 
