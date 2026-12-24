@@ -290,6 +290,13 @@ public:
 
     const std::vector<ConsumableSlot>& slots() const { return slots_; }
     std::size_t active_slot() const { return active_slot_; }
+    bool select_slot(std::size_t idx) {
+        if (idx >= slots_.size()) {
+            return false;
+        }
+        active_slot_ = idx;
+        return true;
+    }
     bool empty() const { return slots_.empty(); }
     bool is_full() const { return slots_.size() >= kMaxSlots; }
 
