@@ -22,6 +22,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include "mall_clock.hpp"
 #include "mall_map.hpp"
 #include "menus.hpp"
+#include "photography.hpp"
 #include "pixel_font.hpp"
 #include "scoops.hpp"
 #include "survivors.hpp"
@@ -280,6 +281,8 @@ int main(int argc, char* argv[]) {
     mall::EscortManager escorts;
     mall::OtisRadio radio;
 
+    mall::PhotographySystem camera;
+
     std::string pref_dir;
     if (char* raw_pref = SDL_GetPrefPath("drtootsie", "mall_outbreak")) {
         pref_dir = raw_pref;
@@ -325,6 +328,7 @@ int main(int argc, char* argv[]) {
     bool prev_food_cycle_held = false;
     bool prev_consume_held = false;
     bool prev_resolve_held = false;
+    bool prev_photo_held = false;
     bool prev_pause_held = false;
     bool prev_esc_held = false;
     bool prev_nav_up = false;
@@ -465,13 +469,14 @@ int main(int argc, char* argv[]) {
         if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) input.move_y -= 1.0f;
         if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) input.move_y += 1.0f;
 
-        bool melee_held = keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_J] || pad_a || pad_x || pad_rt;
+        bool melee_held = keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_J] || pad_a || pad_rt;
         bool watch_held = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_TAB] || pad_y;
         bool cycle_held = keys[SDL_SCANCODE_Q] || pad_lb;
         bool weapon_cycle_held = keys[SDL_SCANCODE_R] || pad_rb;
         bool food_cycle_held = keys[SDL_SCANCODE_C] || pad_back;
         bool consume_held = keys[SDL_SCANCODE_H] || pad_lt;
         bool resolve_held = keys[SDL_SCANCODE_F] || pad_b;
+        bool photo_held = keys[SDL_SCANCODE_V] || pad_x;
         bool pause_held = keys[SDL_SCANCODE_P] || pad_start || esc_held;
 
         if (controller) {
@@ -492,6 +497,7 @@ int main(int argc, char* argv[]) {
         const bool food_cycle_pressed = food_cycle_held && !prev_food_cycle_held;
         const bool consume_pressed = consume_held && !prev_consume_held;
         const bool resolve_pressed = resolve_held && !prev_resolve_held;
+        const bool photo_pressed = photo_held && !prev_photo_held;
         const bool pause_pressed = pause_held && !prev_pause_held;
 
         prev_melee_held = melee_held;
@@ -501,6 +507,7 @@ int main(int argc, char* argv[]) {
         prev_food_cycle_held = food_cycle_held;
         prev_consume_held = consume_held;
         prev_resolve_held = resolve_held;
+        prev_photo_held = photo_held;
         prev_pause_held = pause_held;
 
         if (menu.screen() == mall::GameScreen::Paused) {
@@ -647,6 +654,7 @@ int main(int argc, char* argv[]) {
             escorts.sync_with_scoops(scoops);
             radio.sync_with_world(clock.elapsed_hours(), cases, scoops);
             radio.step(sim_dt);
+            camera.step(sim_dt);
             mall_map.update_cooldown(sim_dt);
             sim.set_night_mode(clock.is_night());
             sim.set_carrying_survivor(escorts.is_carrying());
@@ -778,6 +786,17 @@ int main(int argc, char* argv[]) {
                 const std::size_t min_horde = static_cast<std::size_t>(std::max(30, (target_horde * 2) / 3));
                 if (sim.zombies().size() < min_horde) {
                     sim.spawn_ring(std::max(40, target_horde / 3), 300.0f, 30.0f, 100.0f);
+                }
+            }
+
+            if (photo_pressed) {
+                const mall::PhotoShotResult shot = camera.snap(sim, mall_map.current_wing(), escorts);
+                if (shot.snapped) {
+                    if (shot.total_pp > 0) {
+                        cases.add_bonus_pp(shot.total_pp);
+                    }
+                    status_toast = shot.summary;
+                    status_toast_timer = 2.4f;
                 }
             }
         }
@@ -1261,6 +1280,29 @@ int main(int argc, char* argv[]) {
                       SDL_Color{vdef.color.r, vdef.color.g, vdef.color.b, 255});
         }
 
+        // PP Sticker Photography Targets in Current Wing
+        for (const mall::PPStickerTarget& st : camera.stickers()) {
+            if (st.wing != wing.id) {
+                continue;
+            }
+            const int sx = static_cast<int>(st.x);
+            const int sy = static_cast<int>(st.y);
+            SDL_Rect sbox{sx - 10, sy - 10, 20, 20};
+            if (st.collected) {
+                SDL_SetRenderDrawColor(renderer, 71, 85, 105, 255);
+                SDL_RenderDrawRect(renderer, &sbox);
+            } else {
+                const int pulse = 13 + static_cast<int>(std::sin(pulse_time * 6.0f) * 3.0f);
+                SDL_Rect outer{sx - pulse, sy - pulse, pulse * 2, pulse * 2};
+                SDL_SetRenderDrawColor(renderer, 217, 70, 239, 255);
+                SDL_RenderDrawRect(renderer, &outer);
+                SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+                SDL_RenderFillRect(renderer, &sbox);
+                draw_text(renderer, sx - 10, sy - 5, 1, "PP", SDL_Color{15, 23, 42, 255});
+                draw_text(renderer, sx - 36, sy + pulse + 4, 1, st.label, SDL_Color{232, 121, 249, 255});
+            }
+        }
+
         // Active Case File Waypoint Beacon (when in matching wing)
         if (case_in_wing) {
             const int pulse = 18 + static_cast<int>(std::sin(pulse_time * 5.0f) * 5.0f);
@@ -1466,6 +1508,26 @@ int main(int argc, char* argv[]) {
             static_cast<int>(s.y),
             static_cast<int>(s.x + s.facing_x * (s.radius + 10.0f)),
             static_cast<int>(s.y + s.facing_y * (s.radius + 10.0f)));
+
+        // Camera viewfinder cone & shutter flash
+        if (camera.flash_timer() > 0.0f) {
+            const float base_ang = std::atan2(s.facing_y, s.facing_x);
+            const float half_fov = std::acos(camera.config().cos_half_angle);
+            const float r = camera.config().range;
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderDrawLine(renderer, static_cast<int>(s.x), static_cast<int>(s.y),
+                               static_cast<int>(s.x + std::cos(base_ang - half_fov) * r),
+                               static_cast<int>(s.y + std::sin(base_ang - half_fov) * r));
+            SDL_RenderDrawLine(renderer, static_cast<int>(s.x), static_cast<int>(s.y),
+                               static_cast<int>(s.x + std::cos(base_ang + half_fov) * r),
+                               static_cast<int>(s.y + std::sin(base_ang + half_fov) * r));
+            const Uint8 alpha = static_cast<Uint8>(std::clamp(camera.flash_timer() / camera.config().flash_duration, 0.0f, 1.0f) * 110.0f);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, alpha);
+            SDL_Rect flash_rect{40, 62, 1200, 618};
+            SDL_RenderFillRect(renderer, &flash_rect);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+        }
 
         // Safe-Zone-Scaled Top HUD Strip
         const mall::SafeRect safe = safe_zone.rect();
@@ -1674,10 +1736,14 @@ int main(int argc, char* argv[]) {
             SDL_RenderDrawRect(renderer, &panel);
 
             draw_text(renderer, 134, 92, 3, "72H TRANSCEIVER WATCH", SDL_Color{250, 204, 21, 255});
-            char esc_hdr[64];
-            std::snprintf(esc_hdr, sizeof(esc_hdr), "SAVED:%zu/6  ESCORTING:%zu  ESCORT PP:%d",
-                          escorts.rescued_count(), escorts.active_escort_count(), escorts.total_escort_pp());
-            draw_text(renderer, 640, 96, 2, esc_hdr, SDL_Color{74, 222, 128, 255});
+            char esc_hdr[96];
+            std::snprintf(esc_hdr, sizeof(esc_hdr), "SAVED:%zu/6  ESCORT:%zu  STICKERS:%zu/%zu  PHOTO:%dPP",
+                          escorts.rescued_count(),
+                          escorts.active_escort_count(),
+                          camera.collected_sticker_count(),
+                          camera.total_sticker_count(),
+                          camera.total_photo_pp());
+            draw_text(renderer, 580, 96, 2, esc_hdr, SDL_Color{74, 222, 128, 255});
 
             draw_text(renderer, 134, 134, 2, "MAIN CASE FILES", SDL_Color{250, 204, 21, 255});
             int row_y = 160;
@@ -1728,7 +1794,7 @@ int main(int argc, char* argv[]) {
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
         SDL_RenderFillRect(renderer, &bot_hud);
         draw_text(renderer, safe.x + 14, safe.bottom() - 22, 2,
-                  "[A/X/RT] ATK [B] ACT [LT] DRINK [HOLD RB] RADIAL [BACK] FOOD [LB] CASE [START] PAUSE",
+                  "[A/RT] ATK [X] PHOTO [B] ACT [LT] DRINK [HOLD RB] RADIAL [BACK] FOOD [LB] CASE [START] PAUSE",
                   SDL_Color{148, 163, 184, 255});
 
         draw_radial_menu(renderer, radial);

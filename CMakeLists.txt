@@ -114,6 +114,15 @@ if(BUILD_TESTING AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
     endif()
     add_test(NAME mall_outbreak_wave6_scoops_escorts COMMAND mall_outbreak_wave6_scoops_escorts_tests)
 
+    add_executable(mall_outbreak_photography_tests tests/photography_test.cpp)
+    target_include_directories(mall_outbreak_photography_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(mall_outbreak_photography_tests PRIVATE /W4)
+    else()
+        target_compile_options(mall_outbreak_photography_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME mall_outbreak_photography COMMAND mall_outbreak_photography_tests)
+
     add_executable(mall_outbreak_audio_menus_polish_tests tests/audio_menus_polish_test.cpp)
     target_include_directories(mall_outbreak_audio_menus_polish_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
