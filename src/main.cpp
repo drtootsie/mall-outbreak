@@ -28,6 +28,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include "survivors.hpp"
 #include "vehicles.hpp"
 #include "weapons.hpp"
+#include "xbox_cert.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include <string>
 
 namespace {
+
+std::string get_suspend_save_path() {
+    char* pref = SDL_GetPrefPath("PepperPancoast", "MallOutbreak");
+    if (!pref) {
+        return {};
+    }
+    std::string path(pref);
+    SDL_free(pref);
+    path += "suspend_state.cfg";
+    return path;
+}
 
 SDL_GameController* open_first_controller() {
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
@@ -260,6 +272,8 @@ int main(int argc, char* argv[]) {
     SDL_RenderSetLogicalSize(renderer, 1280, 720);
 
     SDL_GameController* controller = open_first_controller();
+    mall::ControllerCertState cert_controller{};
+    cert_controller.init(controller != nullptr);
 
     mall::AudioEngine audio;
     audio.init();
@@ -270,12 +284,38 @@ int main(int argc, char* argv[]) {
     mall::MenuSystem menu;
     mall::RadialMenu radial;
 
-    const mall::WorldBounds play_bounds{40.0f, 62.0f, 1240.0f, 680.0f};
+    const mall::SafeZoneMargins tv_safe = mall::compute_tv_safe_zone(1280, 720, 0.05f);
+    const mall::WorldBounds play_bounds{
+        static_cast<float>(tv_safe.left),
+        static_cast<float>(tv_safe.top + 54),
+        static_cast<float>(tv_safe.right),
+        static_cast<float>(tv_safe.bottom - 32)
+    };
     mall::MallMap mall_map;
     mall::WeaponInventory inventory;
     mall::FoodInventory food_inv;
     mall::HordeSim sim(play_bounds);
     mall::MallClock clock;
+    const std::string suspend_path = get_suspend_save_path();
+    mall::SuspendResumeState resumed_state{};
+    const bool has_resumed_state = mall::load_suspend_state_from_file(suspend_path, resumed_state);
+    if (has_resumed_state) {
+        mall::sanitize_suspend_state(
+            resumed_state,
+            play_bounds.min_x, play_bounds.min_y,
+            play_bounds.max_x, play_bounds.max_y,
+            mall::MallMap::kWingCount);
+        mall_map.set_current_wing(static_cast<mall::WingId>(resumed_state.active_wing_index));
+        sim.survivor_mut().x = resumed_state.survivor_x;
+        sim.survivor_mut().y = resumed_state.survivor_y;
+        sim.survivor_mut().hp = resumed_state.survivor_hp;
+        sim.set_kills(resumed_state.kills);
+        clock.advance_hours(resumed_state.elapsed_hours);
+        clock.set_paused(resumed_state.was_paused);
+    }
+
+    sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+
     mall::CaseManager cases;
     mall::ScoopManager scoops;
     mall::EscortManager escorts;
@@ -342,6 +382,10 @@ int main(int argc, char* argv[]) {
     bool prev_was_night = clock.is_night();
     mall::RadioState prev_radio_state = radio.state();
     float pulse_time = 0.0f;
+    if (has_resumed_state) {
+        status_toast = "RESUMED SAVED SESSION";
+        status_toast_timer = 2.5f;
+    }
 
     uint64_t last = SDL_GetPerformanceCounter();
     const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -357,16 +401,48 @@ int main(int argc, char* argv[]) {
         rumble.step(dt);
         shake.step(dt);
 
+        auto save_suspend_snapshot = [&]() {
+            mall::SuspendResumeState st{};
+            st.elapsed_hours = clock.elapsed_hours();
+            st.survivor_x = sim.survivor().x;
+            st.survivor_y = sim.survivor().y;
+            st.survivor_hp = sim.survivor().hp;
+            st.kills = sim.kills();
+            st.active_wing_index = static_cast<std::size_t>(mall_map.current_wing_id());
+            st.was_paused = clock.is_paused();
+            mall::save_suspend_state_to_file(suspend_path, st);
+        };
+
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) {
+                save_suspend_snapshot();
                 running = false;
+            } else if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_TERMINATING) {
+                clock.set_paused(true);
+                save_suspend_snapshot();
+            } else if (e.type == SDL_APP_DIDENTERFOREGROUND) {
+                last = SDL_GetPerformanceCounter();
+            } else if (e.type == SDL_KEYDOWN &&
+                       cert_controller.disconnect_prompt_active &&
+                       (e.key.keysym.sym == SDLK_SPACE || e.key.keysym.sym == SDLK_RETURN)) {
+                if (cert_controller.dismiss_with_keyboard()) {
+                    clock.set_paused(false);
+                }
             } else if (e.type == SDL_CONTROLLERDEVICEADDED && !controller) {
                 controller = SDL_GameControllerOpen(e.cdevice.which);
+                if (controller && cert_controller.on_controller_connected()) {
+                    clock.set_paused(false);
+                    status_toast = "CONTROLLER RECONNECTED";
+                    status_toast_timer = 2.0f;
+                }
             } else if (e.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
                 if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller)) == e.cdevice.which) {
                     SDL_GameControllerClose(controller);
                     controller = open_first_controller();
+                    if (!controller && cert_controller.on_controller_disconnected(clock.is_paused())) {
+                        clock.set_paused(true);
+                    }
                 }
             }
         }
@@ -1687,7 +1763,7 @@ int main(int argc, char* argv[]) {
                       SDL_Color{248, 250, 252, 255});
         }
 
-        // Dynamic Otis Radio Transceiver Banner
+        // Dynamic Otis Radio Transceiver Banner (TV safe-zone aligned)
         if (radio.state() != mall::RadioState::Idle) {
             SDL_Rect rbox{safe.x, safe.bottom() - 96, safe.w, 62};
             SDL_SetRenderDrawColor(renderer, 15, 23, 42, 240);
@@ -1787,6 +1863,18 @@ int main(int argc, char* argv[]) {
                 draw_text(renderer, 134, log_y, 2, hist[i].message.c_str(), SDL_Color{203, 213, 225, 255});
                 log_y += 26;
             }
+        }
+
+        // Xbox Certification Controller Disconnect Prompt Overlay
+        if (cert_controller.disconnect_prompt_active) {
+            SDL_Rect modal{320, 260, 640, 176};
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 248);
+            SDL_RenderFillRect(renderer, &modal);
+            SDL_SetRenderDrawColor(renderer, 248, 113, 113, 255);
+            SDL_RenderDrawRect(renderer, &modal);
+            draw_text(renderer, 360, 286, 3, "CONTROLLER DISCONNECTED", SDL_Color{248, 113, 113, 255});
+            draw_text(renderer, 360, 332, 2, "PLEASE RECONNECT YOUR XBOX CONTROLLER", SDL_Color{248, 250, 252, 255});
+            draw_text(renderer, 360, 370, 2, "[SPACE / ENTER] CONTINUE WITH KEYBOARD", SDL_Color{148, 163, 184, 255});
         }
 
         // Bottom Gamepad-First Controls Bar

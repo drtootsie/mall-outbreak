@@ -384,6 +384,7 @@ public:
     }
 
     WingId current_wing_id() const { return current_wing_; }
+    void set_current_wing(WingId id) { current_wing_ = id; }
     const WingState& current_wing() const { return wing(current_wing_); }
     WingState& current_wing_mut() { return wing_mut(current_wing_); }
 
