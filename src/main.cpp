@@ -14,10 +14,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 }
 #endif
 
+#include "achievements.hpp"
+#include "audio_sfx.hpp"
 #include "blenders.hpp"
+#include "game_feel.hpp"
 #include "horde_sim.hpp"
 #include "mall_clock.hpp"
 #include "mall_map.hpp"
+#include "menus.hpp"
+#include "photography.hpp"
 #include "pixel_font.hpp"
 #include "scoops.hpp"
 #include "survivors.hpp"
@@ -54,17 +59,169 @@ SDL_GameController* open_first_controller() {
     return nullptr;
 }
 
-float norm_axis(Sint16 raw, float deadzone = 0.2f) {
-    const float v = static_cast<float>(raw) / 32767.0f;
-    return (std::fabs(v) > deadzone) ? v : 0.0f;
-}
-
 void draw_text(SDL_Renderer* renderer, int x, int y, int scale, const char* text, SDL_Color color) {
     SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
     mall::draw_pixel_text(x, y, scale, text, [renderer](int rx, int ry, int rw, int rh) {
         SDL_Rect r{rx, ry, rw, rh};
         SDL_RenderFillRect(renderer, &r);
     });
+}
+
+void draw_settings_panel(SDL_Renderer* renderer,
+                         const mall::MenuSystem& menu,
+                         const mall::AudioSettings& audio,
+                         const mall::ControllerSettings& pad,
+                         const mall::HudSafeZone& safe_zone) {
+    const mall::SafeRect safe = safe_zone.rect();
+    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 160);
+    SDL_Rect safe_outline{safe.x, safe.y, safe.w, safe.h};
+    SDL_RenderDrawRect(renderer, &safe_outline);
+
+    SDL_Rect panel{300, 140, 680, 440};
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 246);
+    SDL_RenderFillRect(renderer, &panel);
+    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+    SDL_RenderDrawRect(renderer, &panel);
+
+    draw_text(renderer, 340, 164, 3, "SETTINGS", SDL_Color{250, 204, 21, 255});
+    draw_text(renderer, 540, 170, 2, "[L/R] ADJUST  [A] TOGGLE  [B] BACK", SDL_Color{148, 163, 184, 255});
+
+    for (int i = 0; i < mall::MenuSystem::kSettingsCount; ++i) {
+        const int row_y = 224 + i * 40;
+        const bool sel = (menu.settings_cursor() == i);
+        if (sel) {
+            SDL_Rect bar{324, row_y - 6, 632, 30};
+            SDL_SetRenderDrawColor(renderer, 51, 65, 85, 255);
+            SDL_RenderFillRect(renderer, &bar);
+        }
+        const std::string line = mall::MenuSystem::format_settings_row(i, audio, pad, safe_zone);
+        draw_text(renderer, 340, row_y, 2, line.c_str(),
+                  sel ? SDL_Color{250, 204, 21, 255} : SDL_Color{226, 232, 240, 255});
+    }
+}
+
+void draw_title_screen(SDL_Renderer* renderer,
+                       const mall::MenuSystem& menu,
+                       const mall::AudioSettings& audio,
+                       const mall::ControllerSettings& pad,
+                       const mall::HudSafeZone& safe_zone,
+                       float pulse_time) {
+    SDL_SetRenderDrawColor(renderer, 12, 16, 28, 255);
+    SDL_RenderClear(renderer);
+
+    const mall::SafeRect safe = safe_zone.rect();
+    SDL_Rect bg_card{safe.x + 20, safe.y + 20, safe.w - 40, safe.h - 40};
+    SDL_SetRenderDrawColor(renderer, 20, 27, 45, 255);
+    SDL_RenderFillRect(renderer, &bg_card);
+    SDL_SetRenderDrawColor(renderer, 239, 68, 68, 200);
+    SDL_RenderDrawRect(renderer, &bg_card);
+
+    draw_text(renderer, 330, 120, 6, "MALL OUTBREAK", SDL_Color{248, 113, 113, 255});
+    draw_text(renderer, 420, 190, 3, "72-HOUR HORDE SURVIVAL", SDL_Color{250, 204, 21, 255});
+
+    if (menu.subpage() == mall::MenuSubPage::Settings) {
+        draw_settings_panel(renderer, menu, audio, pad, safe_zone);
+        return;
+    }
+
+    for (int i = 0; i < mall::MenuSystem::kTitleCount; ++i) {
+        const int y = 300 + i * 56;
+        const bool sel = (menu.title_cursor() == i);
+        SDL_Rect btn{390, y - 10, 500, 40};
+        if (sel) {
+            const Uint8 pulse = static_cast<Uint8>(180 + 50 * std::sin(pulse_time * 6.0f));
+            SDL_SetRenderDrawColor(renderer, 51, 65, 85, 255);
+            SDL_RenderFillRect(renderer, &btn);
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, pulse);
+            SDL_RenderDrawRect(renderer, &btn);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 30, 41, 59, 255);
+            SDL_RenderFillRect(renderer, &btn);
+        }
+        draw_text(renderer, 415, y, 2, mall::MenuSystem::title_label(i),
+                  sel ? SDL_Color{250, 204, 21, 255} : SDL_Color{226, 232, 240, 255});
+    }
+
+    draw_text(renderer, safe.x + 40, safe.bottom() - 42, 2,
+              "GAMEPAD: [DPAD/STICK] NAVIGATE  [A] CONFIRM  [HOLD RB] RADIAL WHEEL  [START] PAUSE",
+              SDL_Color{148, 163, 184, 255});
+}
+
+void draw_pause_menu(SDL_Renderer* renderer,
+                     const mall::MenuSystem& menu,
+                     const mall::AudioSettings& audio,
+                     const mall::ControllerSettings& pad,
+                     const mall::HudSafeZone& safe_zone) {
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 8, 12, 22, 190);
+    SDL_Rect dim{0, 0, 1280, 720};
+    SDL_RenderFillRect(renderer, &dim);
+
+    if (menu.subpage() == mall::MenuSubPage::Settings) {
+        draw_settings_panel(renderer, menu, audio, pad, safe_zone);
+        return;
+    }
+
+    SDL_Rect panel{390, 160, 500, 380};
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 246);
+    SDL_RenderFillRect(renderer, &panel);
+    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+    SDL_RenderDrawRect(renderer, &panel);
+
+    draw_text(renderer, 540, 186, 3, "PAUSED", SDL_Color{250, 204, 21, 255});
+    for (int i = 0; i < mall::MenuSystem::kPauseCount; ++i) {
+        const int y = 250 + i * 48;
+        const bool sel = (menu.pause_cursor() == i);
+        if (sel) {
+            SDL_Rect bar{420, y - 8, 440, 34};
+            SDL_SetRenderDrawColor(renderer, 51, 65, 85, 255);
+            SDL_RenderFillRect(renderer, &bar);
+        }
+        draw_text(renderer, 440, y, 2, mall::MenuSystem::pause_label(i),
+                  sel ? SDL_Color{250, 204, 21, 255} : SDL_Color{226, 232, 240, 255});
+    }
+}
+
+void draw_radial_menu(SDL_Renderer* renderer, const mall::RadialMenu& radial) {
+    if (!radial.is_open()) {
+        return;
+    }
+    constexpr int cx = 640;
+    constexpr int cy = 360;
+    constexpr float kRadius = 175.0f;
+    constexpr float kTwoPi = 6.28318530718f;
+
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 210);
+    SDL_Rect hub{cx - 105, cy - 42, 210, 84};
+    SDL_RenderFillRect(renderer, &hub);
+    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+    SDL_RenderDrawRect(renderer, &hub);
+
+    const auto& active = radial.active_sector();
+    draw_text(renderer, cx - 90, cy - 26, 2, active.label.c_str(), active.color);
+    draw_text(renderer, cx - 90, cy + 4, 2, active.detail.c_str(), SDL_Color{226, 232, 240, 255});
+
+    for (std::size_t i = 0; i < mall::RadialMenu::kSectorCount; ++i) {
+        const float angle = static_cast<float>(i) * (kTwoPi / static_cast<float>(mall::RadialMenu::kSectorCount));
+        const int nx = cx + static_cast<int>(std::round(std::sin(angle) * kRadius));
+        const int ny = cy - static_cast<int>(std::round(std::cos(angle) * kRadius));
+        const auto& slot = radial.sector(i);
+        const bool sel = (i == radial.selected_sector());
+
+        SDL_Rect node{nx - 76, ny - 24, 152, 48};
+        SDL_SetRenderDrawColor(renderer, sel ? 51 : 15, sel ? 65 : 23, sel ? 85 : 42, 238);
+        SDL_RenderFillRect(renderer, &node);
+        SDL_SetRenderDrawColor(renderer,
+                               sel ? 250 : slot.color.r,
+                               sel ? 204 : slot.color.g,
+                               sel ? 21 : slot.color.b,
+                               255);
+        SDL_RenderDrawRect(renderer, &node);
+        draw_text(renderer, nx - 66, ny - 14, 1, slot.label.c_str(),
+                  slot.occupied ? slot.color : SDL_Color{100, 116, 139, 255});
+        draw_text(renderer, nx - 66, ny + 4, 1, slot.detail.c_str(), SDL_Color{203, 213, 225, 255});
+    }
 }
 
 const char* status_label(mall::CaseStatus st) {
@@ -118,6 +275,15 @@ int main(int argc, char* argv[]) {
     mall::ControllerCertState cert_controller{};
     cert_controller.init(controller != nullptr);
 
+    mall::AudioEngine audio;
+    audio.init();
+    mall::ControllerSettings pad_settings;
+    mall::RumbleManager rumble;
+    mall::ScreenShake shake;
+    mall::HudSafeZone safe_zone;
+    mall::MenuSystem menu;
+    mall::RadialMenu radial;
+
     const mall::SafeZoneMargins tv_safe = mall::compute_tv_safe_zone(1280, 720, 0.05f);
     const mall::WorldBounds play_bounds{
         static_cast<float>(tv_safe.left),
@@ -129,7 +295,6 @@ int main(int argc, char* argv[]) {
     mall::WeaponInventory inventory;
     mall::FoodInventory food_inv;
     mall::HordeSim sim(play_bounds);
-
     mall::MallClock clock;
     const std::string suspend_path = get_suspend_save_path();
     mall::SuspendResumeState resumed_state{};
@@ -152,22 +317,50 @@ int main(int argc, char* argv[]) {
     sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
 
     mall::CaseManager cases;
-    cases.load_default_72h_cases();
-    cases.update(clock.elapsed_hours());
-
     mall::ScoopManager scoops;
-    scoops.load_default_72h_scoops();
-    scoops.update(clock.elapsed_hours());
-
     mall::EscortManager escorts;
-    escorts.sync_with_scoops(scoops);
-
     mall::OtisRadio radio;
-    radio.sync_with_world(clock.elapsed_hours(), cases, scoops);
 
-    bool running = true;
+    mall::PhotographySystem camera;
+
+    std::string pref_dir;
+    if (char* raw_pref = SDL_GetPrefPath("drtootsie", "mall_outbreak")) {
+        pref_dir = raw_pref;
+        SDL_free(raw_pref);
+    }
+    mall::AchievementStore achievements(pref_dir);
+    achievements.load();
     bool show_watch = false;
     bool track_scoop_objective = false;
+    std::string status_toast;
+    float status_toast_timer = 0.0f;
+
+    auto reset_run = [&]() {
+        mall_map = mall::MallMap{};
+        inventory = mall::WeaponInventory{};
+        food_inv = mall::FoodInventory{};
+        sim = mall::HordeSim(play_bounds);
+        sim.spawn_ring(mall_map.current_wing().target_horde_size, 180.0f, 34.0f, 100.0f);
+        clock = mall::MallClock{};
+        cases = mall::CaseManager{};
+        cases.load_default_72h_cases();
+        cases.update(clock.elapsed_hours());
+        scoops = mall::ScoopManager{};
+        scoops.load_default_72h_scoops();
+        scoops.update(clock.elapsed_hours());
+        escorts = mall::EscortManager{};
+        escorts.sync_with_scoops(scoops);
+        radio = mall::OtisRadio{};
+        radio.sync_with_world(clock.elapsed_hours(), cases, scoops);
+        show_watch = false;
+        track_scoop_objective = false;
+        radial.close();
+        status_toast.clear();
+        status_toast_timer = 0.0f;
+    };
+    reset_run();
+
+    bool running = true;
     bool prev_melee_held = false;
     bool prev_watch_held = false;
     bool prev_cycle_held = false;
@@ -175,10 +368,24 @@ int main(int argc, char* argv[]) {
     bool prev_food_cycle_held = false;
     bool prev_consume_held = false;
     bool prev_resolve_held = false;
+    bool prev_photo_held = false;
     bool prev_pause_held = false;
+    bool prev_esc_held = false;
+    bool prev_nav_up = false;
+    bool prev_nav_down = false;
+    bool prev_nav_left = false;
+    bool prev_nav_right = false;
+    bool prev_nav_confirm = false;
+    bool prev_nav_back = false;
+    float weapon_hold_timer = 0.0f;
+    float groan_timer = 2.5f;
+    bool prev_was_night = clock.is_night();
+    mall::RadioState prev_radio_state = radio.state();
     float pulse_time = 0.0f;
-    std::string status_toast = has_resumed_state ? "RESUMED SAVED SESSION" : "";
-    float status_toast_timer = has_resumed_state ? 2.5f : 0.0f;
+    if (has_resumed_state) {
+        status_toast = "RESUMED SAVED SESSION";
+        status_toast_timer = 2.5f;
+    }
 
     uint64_t last = SDL_GetPerformanceCounter();
     const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -191,6 +398,8 @@ int main(int argc, char* argv[]) {
         }
         last = now;
         pulse_time += dt;
+        rumble.step(dt);
+        shake.step(dt);
 
         auto save_suspend_snapshot = [&]() {
             mall::SuspendResumeState st{};
@@ -214,9 +423,6 @@ int main(int argc, char* argv[]) {
                 save_suspend_snapshot();
             } else if (e.type == SDL_APP_DIDENTERFOREGROUND) {
                 last = SDL_GetPerformanceCounter();
-            } else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) {
-                save_suspend_snapshot();
-                running = false;
             } else if (e.type == SDL_KEYDOWN &&
                        cert_controller.disconnect_prompt_active &&
                        (e.key.keysym.sym == SDLK_SPACE || e.key.keysym.sym == SDLK_RETURN)) {
@@ -242,57 +448,132 @@ int main(int argc, char* argv[]) {
         }
 
         const uint8_t* keys = SDL_GetKeyboardState(nullptr);
+        float stick_lx = 0.0f;
+        float stick_ly = 0.0f;
+        float stick_rx = 0.0f;
+        float stick_ry = 0.0f;
+
+        bool dpad_up = false, dpad_down = false, dpad_left = false, dpad_right = false;
+        bool pad_a = false, pad_b = false, pad_x = false, pad_y = false;
+        bool pad_lb = false, pad_rb = false, pad_back = false, pad_start = false;
+        bool pad_lt = false, pad_rt = false;
+
+        if (controller) {
+            mall::apply_radial_deadzone(
+                SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX),
+                SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY),
+                pad_settings.left_deadzone, stick_lx, stick_ly);
+            mall::apply_radial_deadzone(
+                SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX),
+                SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY),
+                pad_settings.right_deadzone, stick_rx, stick_ry);
+
+            dpad_left  = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT) != 0;
+            dpad_right = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) != 0;
+            dpad_up    = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP) != 0;
+            dpad_down  = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN) != 0;
+
+            pad_a     = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A) != 0;
+            pad_b     = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B) != 0;
+            pad_x     = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X) != 0;
+            pad_y     = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y) != 0;
+            pad_lb    = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0;
+            pad_rb    = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0;
+            pad_back  = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_BACK) != 0;
+            pad_start = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START) != 0;
+            pad_lt    = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 12000;
+            pad_rt    = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 12000;
+        }
+
+        const bool esc_held = keys[SDL_SCANCODE_ESCAPE] != 0;
+        const bool esc_pressed = esc_held && !prev_esc_held;
+        prev_esc_held = esc_held;
+
+        const bool nav_up_held = keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_W] || dpad_up || (stick_ly < -0.55f);
+        const bool nav_down_held = keys[SDL_SCANCODE_DOWN] || keys[SDL_SCANCODE_S] || dpad_down || (stick_ly > 0.55f);
+        const bool nav_left_held = keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_A] || dpad_left || (stick_lx < -0.55f);
+        const bool nav_right_held = keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_D] || dpad_right || (stick_lx > 0.55f);
+        const bool nav_confirm_held = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] || pad_a;
+        const bool nav_back_held = esc_held || pad_b || pad_start;
+
+        mall::MenuInput minput{};
+        minput.up = nav_up_held && !prev_nav_up;
+        minput.down = nav_down_held && !prev_nav_down;
+        minput.left = nav_left_held && !prev_nav_left;
+        minput.right = nav_right_held && !prev_nav_right;
+        minput.confirm = nav_confirm_held && !prev_nav_confirm;
+        minput.back = nav_back_held && !prev_nav_back;
+
+        prev_nav_up = nav_up_held;
+        prev_nav_down = nav_down_held;
+        prev_nav_left = nav_left_held;
+        prev_nav_right = nav_right_held;
+        prev_nav_confirm = nav_confirm_held;
+        prev_nav_back = nav_back_held;
+
+        if (menu.screen() == mall::GameScreen::Title) {
+            if (esc_pressed && menu.subpage() == mall::MenuSubPage::Main) {
+                running = false;
+            } else {
+                mall::MenuFeedback fb{};
+                const mall::TitleAction act = menu.step_title(
+                    minput, audio.settings(), pad_settings, safe_zone, fb);
+                if (fb.moved) {
+                    audio.play(mall::SfxId::MenuMove, 0.7f);
+                    rumble.trigger(controller, pad_settings, mall::RumblePreset::MenuTick);
+                }
+                if (fb.selected) {
+                    audio.play(mall::SfxId::MenuSelect, 0.85f);
+                }
+                if (fb.rumble_test) {
+                    rumble.trigger(controller, pad_settings, mall::RumblePreset::HeavyCraft);
+                }
+                if (act == mall::TitleAction::StartGame) {
+                    reset_run();
+                } else if (act == mall::TitleAction::Quit) {
+                    running = false;
+                }
+            }
+            draw_title_screen(renderer, menu, audio.settings(), pad_settings, safe_zone, pulse_time);
+            SDL_RenderPresent(renderer);
+            continue;
+        }
+
         mall::InputState input{};
         if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) input.move_x -= 1.0f;
         if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) input.move_x += 1.0f;
         if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) input.move_y -= 1.0f;
         if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) input.move_y += 1.0f;
 
-        bool melee_held = keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_J];
-        bool watch_held = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_TAB];
-        bool cycle_held = keys[SDL_SCANCODE_Q];
-        bool weapon_cycle_held = keys[SDL_SCANCODE_R];
-        bool food_cycle_held = keys[SDL_SCANCODE_C];
-        bool consume_held = keys[SDL_SCANCODE_H];
-        bool resolve_held = keys[SDL_SCANCODE_F];
-        bool pause_held = keys[SDL_SCANCODE_P];
+        bool melee_held = keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_J] || pad_a || pad_rt;
+        bool watch_held = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_TAB] || pad_y;
+        bool cycle_held = keys[SDL_SCANCODE_Q] || pad_lb;
+        bool weapon_cycle_held = keys[SDL_SCANCODE_R] || pad_rb;
+        bool food_cycle_held = keys[SDL_SCANCODE_C] || pad_back;
+        bool consume_held = keys[SDL_SCANCODE_H] || pad_lt;
+        bool resolve_held = keys[SDL_SCANCODE_F] || pad_b;
+        bool photo_held = keys[SDL_SCANCODE_V] || pad_x;
+        bool pause_held = keys[SDL_SCANCODE_P] || pad_start || esc_held;
 
         if (controller) {
-            const float lx = norm_axis(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX));
-            const float ly = norm_axis(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY));
-            if (lx != 0.0f) input.move_x = lx;
-            if (ly != 0.0f) input.move_y = ly;
-
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) input.move_x = -1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) input.move_x = 1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) input.move_y = -1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) input.move_y = 1.0f;
-
-            input.aim_x = norm_axis(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX), 0.25f);
-            input.aim_y = norm_axis(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY), 0.25f);
-
-            const bool pad_melee =
-                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A) != 0 ||
-                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X) != 0 ||
-                SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 12000;
-            melee_held = melee_held || pad_melee;
-
-            watch_held = watch_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y) != 0);
-            cycle_held = cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0);
-            weapon_cycle_held = weapon_cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0);
-            food_cycle_held = food_cycle_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_BACK) != 0);
-            consume_held = consume_held || (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 12000);
-            resolve_held = resolve_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B) != 0);
-            pause_held = pause_held || (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START) != 0);
+            if (stick_lx != 0.0f) input.move_x = stick_lx;
+            if (stick_ly != 0.0f) input.move_y = stick_ly;
+            if (dpad_left) input.move_x = -1.0f;
+            if (dpad_right) input.move_x = 1.0f;
+            if (dpad_up) input.move_y = -1.0f;
+            if (dpad_down) input.move_y = 1.0f;
+            input.aim_x = stick_rx;
+            input.aim_y = stick_ry;
         }
 
         input.melee_pressed = melee_held && !prev_melee_held;
         const bool watch_pressed = watch_held && !prev_watch_held;
         const bool cycle_pressed = cycle_held && !prev_cycle_held;
-        const bool weapon_cycle_pressed = weapon_cycle_held && !prev_weapon_cycle_held;
+        const bool weapon_cycle_released = !weapon_cycle_held && prev_weapon_cycle_held;
         const bool food_cycle_pressed = food_cycle_held && !prev_food_cycle_held;
         const bool consume_pressed = consume_held && !prev_consume_held;
         const bool resolve_pressed = resolve_held && !prev_resolve_held;
+        const bool photo_pressed = photo_held && !prev_photo_held;
         const bool pause_pressed = pause_held && !prev_pause_held;
 
         prev_melee_held = melee_held;
@@ -302,22 +583,104 @@ int main(int argc, char* argv[]) {
         prev_food_cycle_held = food_cycle_held;
         prev_consume_held = consume_held;
         prev_resolve_held = resolve_held;
+        prev_photo_held = photo_held;
         prev_pause_held = pause_held;
 
-        if (status_toast_timer > 0.0f) {
-            status_toast_timer = std::max(0.0f, status_toast_timer - dt);
+        if (menu.screen() == mall::GameScreen::Paused) {
+            mall::MenuFeedback fb{};
+            const mall::PauseAction act = menu.step_pause(
+                minput, audio.settings(), pad_settings, safe_zone, fb);
+            if (fb.moved) {
+                audio.play(mall::SfxId::MenuMove, 0.7f);
+                rumble.trigger(controller, pad_settings, mall::RumblePreset::MenuTick);
+            }
+            if (fb.selected) {
+                audio.play(mall::SfxId::MenuSelect, 0.85f);
+            }
+            if (fb.rumble_test) {
+                rumble.trigger(controller, pad_settings, mall::RumblePreset::HeavyCraft);
+            }
+            if (act == mall::PauseAction::RestartRun) {
+                reset_run();
+            } else if (act == mall::PauseAction::Quit) {
+                running = false;
+            }
+        } else {
+            if (status_toast_timer > 0.0f) {
+                status_toast_timer = std::max(0.0f, status_toast_timer - dt);
+            }
+            if (pause_pressed) {
+                radial.close();
+                weapon_hold_timer = 0.0f;
+                menu.open_pause();
+                audio.play(mall::SfxId::MenuSelect, 0.75f);
+            }
+
+            // Hold RB / R (>= 0.18s) for Inventory Radial Wheel; quick tap cycles weapon.
+            if (weapon_cycle_held) {
+                weapon_hold_timer += dt;
+                if (weapon_hold_timer >= 0.18f && !radial.is_open()) {
+                    radial.open(inventory, food_inv);
+                    audio.play(mall::SfxId::MenuMove, 0.65f);
+                }
+                if (radial.is_open()) {
+                    radial.refresh(inventory, food_inv);
+                    const float aim_sx = (std::fabs(stick_rx) > 0.1f || std::fabs(stick_ry) > 0.1f)
+                                             ? stick_rx
+                                             : input.move_x;
+                    const float aim_sy = (std::fabs(stick_rx) > 0.1f || std::fabs(stick_ry) > 0.1f)
+                                             ? stick_ry
+                                             : input.move_y;
+                    if (radial.update_stick(aim_sx, aim_sy)) {
+                        audio.play(mall::SfxId::MenuMove, 0.6f);
+                        rumble.trigger(controller, pad_settings, mall::RumblePreset::MenuTick);
+                    }
+                    input.move_x = 0.0f;
+                    input.move_y = 0.0f;
+                    input.melee_pressed = false;
+                }
+            } else if (weapon_cycle_released) {
+                if (radial.is_open()) {
+                    const auto& sel = radial.active_sector();
+                    if (sel.occupied) {
+                        if (sel.is_food) {
+                            food_inv.select_slot(sel.source_index);
+                            if (const auto item = food_inv.consume_active()) {
+                                if (item->is_juice) {
+                                    sim.drink_juice(item->juice);
+                                    status_toast = std::string("DRANK ") + mall::get_juice_def(item->juice).name + "!";
+                                } else {
+                                    sim.consume_food(item->food);
+                                    status_toast = std::string("ATE ") + mall::get_food_def(item->food).name + "!";
+                                }
+                                status_toast_timer = 2.2f;
+                                audio.play(mall::SfxId::Pickup, 0.85f);
+                            }
+                        } else {
+                            inventory.select_slot(sel.source_index);
+                            status_toast = std::string("EQUIPPED ") + inventory.equipped_def().name;
+                            status_toast_timer = 1.6f;
+                            audio.play(mall::SfxId::MenuSelect, 0.8f);
+                        }
+                    }
+                    radial.close();
+                } else {
+                    inventory.cycle(1);
+                    audio.play(mall::SfxId::MenuMove, 0.65f);
+                }
+                weapon_hold_timer = 0.0f;
+            }
         }
-        if (pause_pressed) {
-            clock.toggle_paused();
-        }
-        if (watch_pressed) {
+        achievements.step_toast(dt);
+        if (watch_pressed && menu.screen() == mall::GameScreen::Playing) {
             if (radio.state() == mall::RadioState::Ringing ||
                 radio.state() == mall::RadioState::Transmitting) {
                 radio.answer_or_acknowledge();
+                audio.play(mall::SfxId::MenuSelect, 0.75f);
             }
             show_watch = !show_watch;
         }
-        if (cycle_pressed) {
+        if (cycle_pressed && menu.screen() == mall::GameScreen::Playing) {
             const bool has_case = cases.selected_case() != nullptr;
             const bool has_scoop = scoops.selected_scoop() != nullptr;
             if (track_scoop_objective && has_scoop) {
@@ -336,14 +699,13 @@ int main(int argc, char* argv[]) {
                 track_scoop_objective = true;
                 scoops.cycle_selected_scoop(1);
             }
+            audio.play(mall::SfxId::MenuMove, 0.6f);
         }
-        if (weapon_cycle_pressed) {
-            inventory.cycle(1);
-        }
-        if (food_cycle_pressed) {
+        if (food_cycle_pressed && menu.screen() == mall::GameScreen::Playing) {
             food_inv.cycle(1);
+            audio.play(mall::SfxId::MenuMove, 0.6f);
         }
-        if (consume_pressed && !clock.is_paused()) {
+        if (consume_pressed && menu.screen() == mall::GameScreen::Playing && !clock.is_paused()) {
             if (const auto item = food_inv.consume_active()) {
                 if (item->is_juice) {
                     sim.drink_juice(item->juice);
@@ -353,19 +715,50 @@ int main(int argc, char* argv[]) {
                     status_toast = std::string("ATE ") + mall::get_food_def(item->food).name + "!";
                 }
                 status_toast_timer = 2.2f;
+                audio.play(mall::SfxId::Pickup, 0.85f);
             }
         }
 
-        if (!clock.is_paused()) {
-            clock.step(dt);
+        const float sim_dt = (menu.screen() == mall::GameScreen::Playing && !clock.is_paused())
+                                 ? (radial.is_open() ? dt * 0.20f : dt)
+                                 : 0.0f;
+
+        if (sim_dt > 0.0f) {
+            clock.step(sim_dt);
             cases.update(clock.elapsed_hours());
             scoops.update(clock.elapsed_hours());
             escorts.sync_with_scoops(scoops);
             radio.sync_with_world(clock.elapsed_hours(), cases, scoops);
-            radio.step(dt);
-            mall_map.update_cooldown(dt);
+            radio.step(sim_dt);
+            camera.step(sim_dt);
+            mall_map.update_cooldown(sim_dt);
             sim.set_night_mode(clock.is_night());
             sim.set_carrying_survivor(escorts.is_carrying());
+
+            if (clock.is_night() && !prev_was_night) {
+                audio.play(mall::SfxId::Alarm, 0.9f);
+                rumble.trigger(controller, pad_settings, mall::RumblePreset::AlarmPulse);
+            }
+            prev_was_night = clock.is_night();
+
+            if (radio.state() == mall::RadioState::Ringing &&
+                prev_radio_state != mall::RadioState::Ringing) {
+                audio.play(mall::SfxId::Alarm, 0.7f);
+                rumble.trigger(controller, pad_settings, mall::RumblePreset::AlarmPulse);
+            }
+            prev_radio_state = radio.state();
+
+            groan_timer -= sim_dt;
+            if (groan_timer <= 0.0f) {
+                groan_timer = clock.is_night() ? 2.4f : 4.2f;
+                if (sim.zombies().size() > 0) {
+                    audio.play(mall::SfxId::ZombieGroan, 0.45f);
+                }
+            }
+
+            if (input.melee_pressed) {
+                audio.play(mall::SfxId::Swing, 0.75f);
+            }
 
             const mall::WeaponDef& eq_def = inventory.equipped_def();
             sim.set_melee_profile({
@@ -378,15 +771,31 @@ int main(int argc, char* argv[]) {
 
             const float prev_player_hp = sim.survivor().hp;
             const std::size_t prev_kills = sim.kills();
-            sim.step(dt, input);
+            sim.step(sim_dt, input);
             const int gained_kills = static_cast<int>(sim.kills() - prev_kills);
+            if (gained_kills > 0) {
+                achievements.record_kills(static_cast<std::size_t>(gained_kills));
+                audio.play(mall::SfxId::ZombieKill, 0.85f);
+                rumble.trigger(controller, pad_settings, mall::RumblePreset::ZombieKill);
+                shake.add_trauma(0.18f);
+            } else if (sim.last_melee_hits() > 0) {
+                audio.play(mall::SfxId::Hit, 0.8f);
+                rumble.trigger(controller, pad_settings, mall::RumblePreset::MeleeHit);
+                shake.add_trauma(0.10f);
+            }
             if (!sim.is_mounted() && gained_kills > 0 && inventory.record_equipped_kills(gained_kills)) {
                 status_toast = std::string(eq_def.name) + " MAXED! READY TO EVOLVE!";
                 status_toast_timer = 2.5f;
+                audio.play(mall::SfxId::Craft, 0.9f);
             }
-            if (sim.survivor().hp < prev_player_hp && radio.interrupt_call()) {
-                status_toast = "OTIS CUT OFF! CALLING BACK...";
-                status_toast_timer = 2.0f;
+            if (sim.survivor().hp < prev_player_hp) {
+                audio.play(mall::SfxId::Hurt, 0.9f);
+                rumble.trigger(controller, pad_settings, mall::RumblePreset::PlayerHurt);
+                shake.add_trauma(0.45f);
+                if (radio.interrupt_call()) {
+                    status_toast = "OTIS CUT OFF! CALLING BACK...";
+                    status_toast_timer = 2.0f;
+                }
             }
 
             if (sim.last_vehicle_broke()) {
@@ -414,7 +823,12 @@ int main(int argc, char* argv[]) {
                 status_toast_timer = 2.0f;
             }
 
+            const std::size_t prev_rescued = escorts.rescued_count();
             const mall::EscortStepEvents escort_events = escorts.step(dt, mall_map, sim, &scoops);
+            if (escorts.rescued_count() > prev_rescued) {
+                achievements.record_rescues(
+                    escorts.rescued_count() - prev_rescued, escorts.rescued_count());
+            }
             if (escort_events.pp_awarded > 0) {
                 cases.add_bonus_pp(escort_events.pp_awarded);
                 radio.push_call(mall::RadioCall{
@@ -448,6 +862,17 @@ int main(int argc, char* argv[]) {
                 const std::size_t min_horde = static_cast<std::size_t>(std::max(30, (target_horde * 2) / 3));
                 if (sim.zombies().size() < min_horde) {
                     sim.spawn_ring(std::max(40, target_horde / 3), 300.0f, 30.0f, 100.0f);
+                }
+            }
+
+            if (photo_pressed) {
+                const mall::PhotoShotResult shot = camera.snap(sim, mall_map.current_wing(), escorts);
+                if (shot.snapped) {
+                    if (shot.total_pp > 0) {
+                        cases.add_bonus_pp(shot.total_pp);
+                    }
+                    status_toast = shot.summary;
+                    status_toast_timer = 2.4f;
                 }
             }
         }
@@ -533,7 +958,7 @@ int main(int argc, char* argv[]) {
             interact_prompt = std::string("[B] SET DOWN ") + escorts.carried_survivor()->name;
         }
 
-        if (resolve_pressed) {
+        if (resolve_pressed && menu.screen() == mall::GameScreen::Playing && !radial.is_open()) {
             if (near_case_beacon) {
                 cases.complete_selected_case();
                 active_case = cases.selected_case();
@@ -562,16 +987,24 @@ int main(int argc, char* argv[]) {
                 if (const auto evolved = inventory.evolve_at_workbench()) {
                     status_toast = std::string("EVOLVED ") + mall::get_weapon_def(*evolved).name + "!";
                     status_toast_timer = 3.0f;
+                    audio.play(mall::SfxId::Craft, 1.0f);
+                    rumble.trigger(controller, pad_settings, mall::RumblePreset::HeavyCraft);
+                    shake.add_trauma(0.32f);
                 }
             } else if (craft_pair.has_value()) {
                 if (const auto crafted = inventory.craft_at_workbench()) {
                     status_toast = std::string("CRAFTED ") + mall::get_weapon_def(*crafted).name + "!";
                     status_toast_timer = 2.5f;
+                    audio.play(mall::SfxId::Craft, 0.9f);
+                    rumble.trigger(controller, pad_settings, mall::RumblePreset::HeavyCraft);
+                    shake.add_trauma(0.25f);
                 }
             } else if (blend_pair.has_value()) {
                 if (const auto juice = food_inv.blend_at_blender()) {
                     status_toast = std::string("BLENDED ") + mall::get_juice_def(*juice).name + "!";
                     status_toast_timer = 2.5f;
+                    audio.play(mall::SfxId::Craft, 0.85f);
+                    rumble.trigger(controller, pad_settings, mall::RumblePreset::HeavyCraft);
                 }
             } else if (near_stall) {
                 if (!food_inv.is_full()) {
@@ -923,6 +1356,29 @@ int main(int argc, char* argv[]) {
                       SDL_Color{vdef.color.r, vdef.color.g, vdef.color.b, 255});
         }
 
+        // PP Sticker Photography Targets in Current Wing
+        for (const mall::PPStickerTarget& st : camera.stickers()) {
+            if (st.wing != wing.id) {
+                continue;
+            }
+            const int sx = static_cast<int>(st.x);
+            const int sy = static_cast<int>(st.y);
+            SDL_Rect sbox{sx - 10, sy - 10, 20, 20};
+            if (st.collected) {
+                SDL_SetRenderDrawColor(renderer, 71, 85, 105, 255);
+                SDL_RenderDrawRect(renderer, &sbox);
+            } else {
+                const int pulse = 13 + static_cast<int>(std::sin(pulse_time * 6.0f) * 3.0f);
+                SDL_Rect outer{sx - pulse, sy - pulse, pulse * 2, pulse * 2};
+                SDL_SetRenderDrawColor(renderer, 217, 70, 239, 255);
+                SDL_RenderDrawRect(renderer, &outer);
+                SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+                SDL_RenderFillRect(renderer, &sbox);
+                draw_text(renderer, sx - 10, sy - 5, 1, "PP", SDL_Color{15, 23, 42, 255});
+                draw_text(renderer, sx - 36, sy + pulse + 4, 1, st.label, SDL_Color{232, 121, 249, 255});
+            }
+        }
+
         // Active Case File Waypoint Beacon (when in matching wing)
         if (case_in_wing) {
             const int pulse = 18 + static_cast<int>(std::sin(pulse_time * 5.0f) * 5.0f);
@@ -1129,26 +1585,44 @@ int main(int argc, char* argv[]) {
             static_cast<int>(s.x + s.facing_x * (s.radius + 10.0f)),
             static_cast<int>(s.y + s.facing_y * (s.radius + 10.0f)));
 
-        // Top HUD Strip (10-foot TV safe-zone aligned)
-        const int hud_x = tv_safe.left;
-        const int hud_y = tv_safe.top;
-        const int hud_w = tv_safe.width();
-        SDL_Rect top_hud{hud_x, hud_y, hud_w, 48};
+        // Camera viewfinder cone & shutter flash
+        if (camera.flash_timer() > 0.0f) {
+            const float base_ang = std::atan2(s.facing_y, s.facing_x);
+            const float half_fov = std::acos(camera.config().cos_half_angle);
+            const float r = camera.config().range;
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderDrawLine(renderer, static_cast<int>(s.x), static_cast<int>(s.y),
+                               static_cast<int>(s.x + std::cos(base_ang - half_fov) * r),
+                               static_cast<int>(s.y + std::sin(base_ang - half_fov) * r));
+            SDL_RenderDrawLine(renderer, static_cast<int>(s.x), static_cast<int>(s.y),
+                               static_cast<int>(s.x + std::cos(base_ang + half_fov) * r),
+                               static_cast<int>(s.y + std::sin(base_ang + half_fov) * r));
+            const Uint8 alpha = static_cast<Uint8>(std::clamp(camera.flash_timer() / camera.config().flash_duration, 0.0f, 1.0f) * 110.0f);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, alpha);
+            SDL_Rect flash_rect{40, 62, 1200, 618};
+            SDL_RenderFillRect(renderer, &flash_rect);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+        }
+
+        // Safe-Zone-Scaled Top HUD Strip
+        const mall::SafeRect safe = safe_zone.rect();
+        SDL_Rect top_hud{safe.x, safe.y, safe.w, 48};
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
         SDL_RenderFillRect(renderer, &top_hud);
 
         const std::string clock_str = clock.format_clock();
         const std::string rem_str = clock.format_remaining();
-        draw_text(renderer, hud_x + 12, hud_y + 6, 2, clock_str.c_str(), SDL_Color{248, 250, 252, 255});
-        draw_text(renderer, hud_x + 12, hud_y + 26, 2, rem_str.c_str(),
+        draw_text(renderer, safe.x + 14, safe.y + 6, 2, clock_str.c_str(), SDL_Color{248, 250, 252, 255});
+        draw_text(renderer, safe.x + 14, safe.y + 26, 2, rem_str.c_str(),
                   is_night ? SDL_Color{248, 113, 113, 255} : SDL_Color{148, 163, 184, 255});
 
         if (clock.is_paused()) {
-            draw_text(renderer, hud_x + 224, hud_y + 16, 2, "PAUSED", SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, safe.x + 230, safe.y + 16, 2, "PAUSED", SDL_Color{250, 204, 21, 255});
         } else if (is_night) {
-            draw_text(renderer, hud_x + 224, hud_y + 16, 2, "NIGHT RAGE!", SDL_Color{239, 68, 68, 255});
+            draw_text(renderer, safe.x + 230, safe.y + 16, 2, "NIGHT RAGE!", SDL_Color{239, 68, 68, 255});
         } else {
-            draw_text(renderer, hud_x + 224, hud_y + 16, 2, "DAYLIGHT", SDL_Color{74, 222, 128, 255});
+            draw_text(renderer, safe.x + 230, safe.y + 16, 2, "DAYLIGHT", SDL_Color{74, 222, 128, 255});
         }
 
         // Survivor HP Bar, Wing, & PP/Kills
@@ -1158,7 +1632,7 @@ int main(int argc, char* argv[]) {
                       static_cast<int>(std::ceil(s.hp)),
                       cases.total_pp(),
                       sim.kills());
-        draw_text(renderer, hud_x + 368, hud_y + 6, 2, stats_buf, SDL_Color{226, 232, 240, 255});
+        draw_text(renderer, safe.x + 380, safe.y + 6, 2, stats_buf, SDL_Color{226, 232, 240, 255});
 
         // Equipped Weapon / Mounted Vehicle + Held Food/Juice + Active Buffs
         char wpn_buf[96];
@@ -1193,7 +1667,7 @@ int main(int argc, char* argv[]) {
                 wpn_col = SDL_Color{250, 204, 21, 255};
             }
         }
-        draw_text(renderer, hud_x + 368, hud_y + 26, 2, wpn_buf, wpn_col);
+        draw_text(renderer, safe.x + 380, safe.y + 26, 2, wpn_buf, wpn_col);
 
         // Held Food / Juice & Active Juice Buffs badge below top HUD
         if (!food_inv.empty() || sim.has_quickstep() || sim.has_spitfire() || sim.has_nectar()) {
@@ -1206,70 +1680,92 @@ int main(int argc, char* argv[]) {
                 sim.has_quickstep() ? " [QS]" : "",
                 sim.has_spitfire() ? " [SF]" : "",
                 sim.has_nectar() ? " [NEC]" : "");
-            draw_text(renderer, hud_x + 8, hud_y + 56, 2, belt_buf, SDL_Color{103, 232, 249, 255});
+            draw_text(renderer, safe.x + 8, safe.y + 56, 2, belt_buf, SDL_Color{103, 232, 249, 255});
         }
 
         // Active Objective Summary on Top Right (Case, Rescue Scoop, or Safe House Escort)
-        const int obj_x = hud_x + 768;
+        const int obj_x = safe.right() - 410;
         const bool showing_scoop = track_scoop_objective && active_scoop != nullptr;
         if (showing_scoop) {
             char scoop_buf[96];
             const float win_left = std::max(0.0f, active_scoop->end_hour - clock.elapsed_hours());
             std::snprintf(scoop_buf, sizeof(scoop_buf), "%s: %s [%.1fH]",
                           active_scoop->code.c_str(), active_scoop->survivor_name.c_str(), win_left);
-            draw_text(renderer, obj_x, hud_y + 6, 2, scoop_buf, SDL_Color{45, 212, 191, 255});
+            draw_text(renderer, obj_x, safe.y + 6, 2, scoop_buf, SDL_Color{45, 212, 191, 255});
 
             if (!interact_prompt.empty()) {
-                draw_text(renderer, obj_x, hud_y + 26, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, safe.y + 26, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else if (escorts.active_escort_count() > 0) {
                 char esc_buf[64];
                 std::snprintf(esc_buf, sizeof(esc_buf), "ESCORT[%zu] -> SECURITY ROOM",
                               escorts.active_escort_count());
-                draw_text(renderer, obj_x, hud_y + 26, 2, esc_buf, SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, safe.y + 26, 2, esc_buf, SDL_Color{74, 222, 128, 255});
             } else {
                 char loc_buf[64];
                 std::snprintf(loc_buf, sizeof(loc_buf), "LOC: %s", active_scoop->location.c_str());
-                draw_text(renderer, obj_x, hud_y + 26, 2, loc_buf, SDL_Color{148, 163, 184, 255});
+                draw_text(renderer, obj_x, safe.y + 26, 2, loc_buf, SDL_Color{148, 163, 184, 255});
             }
         } else if (active_case) {
             char case_buf[96];
             const float win_left = std::max(0.0f, active_case->end_hour - clock.elapsed_hours());
             std::snprintf(case_buf, sizeof(case_buf), "%s: %s [%.1fH]",
                           active_case->code.c_str(), active_case->title.c_str(), win_left);
-            draw_text(renderer, obj_x, hud_y + 6, 2, case_buf, SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, obj_x, safe.y + 6, 2, case_buf, SDL_Color{250, 204, 21, 255});
 
             if (!interact_prompt.empty()) {
-                draw_text(renderer, obj_x, hud_y + 26, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, safe.y + 26, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else if (escorts.active_escort_count() > 0) {
                 char esc_buf[64];
                 std::snprintf(esc_buf, sizeof(esc_buf), "ESCORT[%zu] -> SECURITY ROOM",
                               escorts.active_escort_count());
-                draw_text(renderer, obj_x, hud_y + 26, 2, esc_buf, SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, safe.y + 26, 2, esc_buf, SDL_Color{74, 222, 128, 255});
             } else {
                 char loc_buf[64];
                 std::snprintf(loc_buf, sizeof(loc_buf), "LOC: %s", active_case->location.c_str());
-                draw_text(renderer, obj_x, hud_y + 26, 2, loc_buf, SDL_Color{148, 163, 184, 255});
+                draw_text(renderer, obj_x, safe.y + 26, 2, loc_buf, SDL_Color{148, 163, 184, 255});
             }
         } else {
             if (!interact_prompt.empty()) {
-                draw_text(renderer, obj_x, hud_y + 16, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
+                draw_text(renderer, obj_x, safe.y + 16, 2, interact_prompt.c_str(), SDL_Color{74, 222, 128, 255});
             } else {
                 char summary_buf[64];
                 std::snprintf(summary_buf, sizeof(summary_buf), "CASES:%zu SAVED:%zu",
                               cases.count_by_status(mall::CaseStatus::Completed),
                               escorts.rescued_count());
-                draw_text(renderer, obj_x, hud_y + 16, 2, summary_buf, SDL_Color{148, 163, 184, 255});
+                draw_text(renderer, obj_x, safe.y + 16, 2, summary_buf, SDL_Color{148, 163, 184, 255});
             }
         }
 
         if (status_toast_timer > 0.0f && !status_toast.empty()) {
-            draw_text(renderer, hud_x + 410, hud_y + 62, 2, status_toast.c_str(), SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, safe.x + 420, safe.y + 62, 2, status_toast.c_str(), SDL_Color{250, 204, 21, 255});
+        }
+
+        // Top-right Achievement Toast Banner
+        if (const auto toast = achievements.active_toast()) {
+            const int tx = 860;
+            const int ty = 68;
+            const int tw = 380;
+            const int th = 54;
+            SDL_Rect tbox{tx, ty, tw, th};
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 240);
+            SDL_RenderFillRect(renderer, &tbox);
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderDrawRect(renderer, &tbox);
+
+            SDL_Rect badge{tx + 10, ty + 11, 32, 32};
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderFillRect(renderer, &badge);
+            draw_text(renderer, tx + 19, ty + 20, 2, "!", SDL_Color{15, 23, 42, 255});
+
+            draw_text(renderer, tx + 52, ty + 9, 2, "ACHIEVEMENT UNLOCKED!",
+                      SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, tx + 52, ty + 30, 2, toast->title.c_str(),
+                      SDL_Color{248, 250, 252, 255});
         }
 
         // Dynamic Otis Radio Transceiver Banner (TV safe-zone aligned)
         if (radio.state() != mall::RadioState::Idle) {
-            const int rbox_y = tv_safe.bottom - 94;
-            SDL_Rect rbox{hud_x, rbox_y, hud_w, 62};
+            SDL_Rect rbox{safe.x, safe.bottom() - 96, safe.w, 62};
             SDL_SetRenderDrawColor(renderer, 15, 23, 42, 240);
             SDL_RenderFillRect(renderer, &rbox);
 
@@ -1293,8 +1789,8 @@ int main(int argc, char* argv[]) {
             SDL_RenderDrawRect(renderer, &rbox);
 
             if (radio.state() == mall::RadioState::Interrupted) {
-                draw_text(renderer, hud_x + 16, rbox_y + 8, 2, "OTIS TRANSCEIVER [SIGNAL LOST]", rborder);
-                draw_text(renderer, hud_x + 16, rbox_y + 32, 2, "HEY! DON'T CUT ME OFF! CALLING RIGHT BACK...",
+                draw_text(renderer, rbox.x + 18, rbox.y + 8, 2, "OTIS TRANSCEIVER [SIGNAL LOST]", rborder);
+                draw_text(renderer, rbox.x + 18, rbox.y + 32, 2, "HEY! DON'T CUT ME OFF! CALLING RIGHT BACK...",
                           SDL_Color{248, 250, 252, 255});
             } else if (radio.current_call().has_value()) {
                 const mall::RadioCall& rc = *radio.current_call();
@@ -1302,8 +1798,8 @@ int main(int argc, char* argv[]) {
                 const char* tag = (radio.state() == mall::RadioState::Ringing) ? "RINGING... [Y] ANSWER" : "LIVE";
                 std::snprintf(hdr, sizeof(hdr), "%s [%s] %s - %s",
                               rc.caller.c_str(), tag, rc.code.c_str(), rc.location.c_str());
-                draw_text(renderer, hud_x + 16, rbox_y + 8, 2, hdr, rborder);
-                draw_text(renderer, hud_x + 16, rbox_y + 32, 2, rc.message.c_str(), SDL_Color{248, 250, 252, 255});
+                draw_text(renderer, rbox.x + 18, rbox.y + 8, 2, hdr, rborder);
+                draw_text(renderer, rbox.x + 18, rbox.y + 32, 2, rc.message.c_str(), SDL_Color{248, 250, 252, 255});
             }
         }
 
@@ -1316,10 +1812,14 @@ int main(int argc, char* argv[]) {
             SDL_RenderDrawRect(renderer, &panel);
 
             draw_text(renderer, 134, 92, 3, "72H TRANSCEIVER WATCH", SDL_Color{250, 204, 21, 255});
-            char esc_hdr[64];
-            std::snprintf(esc_hdr, sizeof(esc_hdr), "SAVED:%zu/6  ESCORTING:%zu  ESCORT PP:%d",
-                          escorts.rescued_count(), escorts.active_escort_count(), escorts.total_escort_pp());
-            draw_text(renderer, 640, 96, 2, esc_hdr, SDL_Color{74, 222, 128, 255});
+            char esc_hdr[96];
+            std::snprintf(esc_hdr, sizeof(esc_hdr), "SAVED:%zu/6  ESCORT:%zu  STICKERS:%zu/%zu  PHOTO:%dPP",
+                          escorts.rescued_count(),
+                          escorts.active_escort_count(),
+                          camera.collected_sticker_count(),
+                          camera.total_sticker_count(),
+                          camera.total_photo_pp());
+            draw_text(renderer, 580, 96, 2, esc_hdr, SDL_Color{74, 222, 128, 255});
 
             draw_text(renderer, 134, 134, 2, "MAIN CASE FILES", SDL_Color{250, 204, 21, 255});
             int row_y = 160;
@@ -1377,18 +1877,24 @@ int main(int argc, char* argv[]) {
             draw_text(renderer, 360, 370, 2, "[SPACE / ENTER] CONTINUE WITH KEYBOARD", SDL_Color{148, 163, 184, 255});
         }
 
-        // Bottom Gamepad-First Controls Bar (10-foot TV safe-zone aligned)
-        const int bot_y = tv_safe.bottom - 26;
-        SDL_Rect bot_hud{hud_x, bot_y, hud_w, 26};
+        // Bottom Gamepad-First Controls Bar
+        SDL_Rect bot_hud{safe.x, safe.bottom() - 28, safe.w, 26};
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
         SDL_RenderFillRect(renderer, &bot_hud);
-        draw_text(renderer, hud_x + 12, bot_y + 6, 2,
-                  "[A/X/RT] ATK [B] ACT/RIDE [LT] DRINK [RB] WPN [BACK] FOOD [LB] CASE [Y] WATCH",
+        draw_text(renderer, safe.x + 14, safe.bottom() - 22, 2,
+                  "[A/RT] ATK [X] PHOTO [B] ACT [LT] DRINK [HOLD RB] RADIAL [BACK] FOOD [LB] CASE [START] PAUSE",
                   SDL_Color{148, 163, 184, 255});
+
+        draw_radial_menu(renderer, radial);
+        if (menu.screen() == mall::GameScreen::Paused) {
+            draw_pause_menu(renderer, menu, audio.settings(), pad_settings, safe_zone);
+        }
 
         SDL_RenderPresent(renderer);
     }
 
+    achievements.save();
+    audio.shutdown();
     if (controller) {
         SDL_GameControllerClose(controller);
     }

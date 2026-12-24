@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(SDL2 REQUIRED)
+find_package(SDL2_mixer QUIET)
 
 set(SOURCES
     src/main.cpp
@@ -35,6 +36,11 @@ if(TARGET SDL2::SDL2)
     )
 else()
     target_link_libraries(mall_outbreak PRIVATE ${SDL2_LIBRARIES})
+endif()
+
+if(TARGET SDL2_mixer::SDL2_mixer)
+    target_compile_definitions(mall_outbreak PRIVATE MALL_HAS_SDL2_MIXER=1)
+    target_link_libraries(mall_outbreak PRIVATE SDL2_mixer::SDL2_mixer)
 endif()
 
 if(MSVC)
@@ -116,4 +122,39 @@ if(BUILD_TESTING AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
         target_compile_options(mall_outbreak_xbox_cert_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME mall_outbreak_xbox_cert COMMAND mall_outbreak_xbox_cert_tests)
+
+    add_executable(mall_outbreak_photography_tests tests/photography_test.cpp)
+    target_include_directories(mall_outbreak_photography_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(mall_outbreak_photography_tests PRIVATE /W4)
+    else()
+        target_compile_options(mall_outbreak_photography_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME mall_outbreak_photography COMMAND mall_outbreak_photography_tests)
+
+    add_executable(mall_outbreak_audio_menus_polish_tests tests/audio_menus_polish_test.cpp)
+    target_include_directories(mall_outbreak_audio_menus_polish_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${SDL2_INCLUDE_DIRS}
+    )
+    if(TARGET SDL2::SDL2)
+        target_link_libraries(mall_outbreak_audio_menus_polish_tests PRIVATE SDL2::SDL2)
+    else()
+        target_link_libraries(mall_outbreak_audio_menus_polish_tests PRIVATE ${SDL2_LIBRARIES})
+    endif()
+    if(MSVC)
+        target_compile_options(mall_outbreak_audio_menus_polish_tests PRIVATE /W4)
+    else()
+        target_compile_options(mall_outbreak_audio_menus_polish_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME mall_outbreak_audio_menus_polish COMMAND mall_outbreak_audio_menus_polish_tests)
+
+    add_executable(mall_outbreak_achievements_tests tests/achievements_test.cpp)
+    target_include_directories(mall_outbreak_achievements_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(mall_outbreak_achievements_tests PRIVATE /W4)
+    else()
+        target_compile_options(mall_outbreak_achievements_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME mall_outbreak_achievements COMMAND mall_outbreak_achievements_tests)
 endif()
