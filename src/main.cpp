@@ -14,6 +14,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 }
 #endif
 
+#include "achievements.hpp"
 #include "audio_sfx.hpp"
 #include "blenders.hpp"
 #include "game_feel.hpp"
@@ -279,6 +280,13 @@ int main(int argc, char* argv[]) {
     mall::EscortManager escorts;
     mall::OtisRadio radio;
 
+    std::string pref_dir;
+    if (char* raw_pref = SDL_GetPrefPath("drtootsie", "mall_outbreak")) {
+        pref_dir = raw_pref;
+        SDL_free(raw_pref);
+    }
+    mall::AchievementStore achievements(pref_dir);
+    achievements.load();
     bool show_watch = false;
     bool track_scoop_objective = false;
     std::string status_toast;
@@ -580,6 +588,7 @@ int main(int argc, char* argv[]) {
                 weapon_hold_timer = 0.0f;
             }
         }
+        achievements.step_toast(dt);
         if (watch_pressed && menu.screen() == mall::GameScreen::Playing) {
             if (radio.state() == mall::RadioState::Ringing ||
                 radio.state() == mall::RadioState::Transmitting) {
@@ -681,6 +690,7 @@ int main(int argc, char* argv[]) {
             sim.step(sim_dt, input);
             const int gained_kills = static_cast<int>(sim.kills() - prev_kills);
             if (gained_kills > 0) {
+                achievements.record_kills(static_cast<std::size_t>(gained_kills));
                 audio.play(mall::SfxId::ZombieKill, 0.85f);
                 rumble.trigger(controller, pad_settings, mall::RumblePreset::ZombieKill);
                 shake.add_trauma(0.18f);
@@ -729,7 +739,12 @@ int main(int argc, char* argv[]) {
                 status_toast_timer = 2.0f;
             }
 
+            const std::size_t prev_rescued = escorts.rescued_count();
             const mall::EscortStepEvents escort_events = escorts.step(dt, mall_map, sim, &scoops);
+            if (escorts.rescued_count() > prev_rescued) {
+                achievements.record_rescues(
+                    escorts.rescued_count() - prev_rescued, escorts.rescued_count());
+            }
             if (escort_events.pp_awarded > 0) {
                 cases.add_bonus_pp(escort_events.pp_awarded);
                 radio.push_call(mall::RadioCall{
@@ -1587,6 +1602,29 @@ int main(int argc, char* argv[]) {
             draw_text(renderer, safe.x + 420, safe.y + 62, 2, status_toast.c_str(), SDL_Color{250, 204, 21, 255});
         }
 
+        // Top-right Achievement Toast Banner
+        if (const auto toast = achievements.active_toast()) {
+            const int tx = 860;
+            const int ty = 68;
+            const int tw = 380;
+            const int th = 54;
+            SDL_Rect tbox{tx, ty, tw, th};
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 240);
+            SDL_RenderFillRect(renderer, &tbox);
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderDrawRect(renderer, &tbox);
+
+            SDL_Rect badge{tx + 10, ty + 11, 32, 32};
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            SDL_RenderFillRect(renderer, &badge);
+            draw_text(renderer, tx + 19, ty + 20, 2, "!", SDL_Color{15, 23, 42, 255});
+
+            draw_text(renderer, tx + 52, ty + 9, 2, "ACHIEVEMENT UNLOCKED!",
+                      SDL_Color{250, 204, 21, 255});
+            draw_text(renderer, tx + 52, ty + 30, 2, toast->title.c_str(),
+                      SDL_Color{248, 250, 252, 255});
+        }
+
         // Dynamic Otis Radio Transceiver Banner
         if (radio.state() != mall::RadioState::Idle) {
             SDL_Rect rbox{safe.x, safe.bottom() - 96, safe.w, 62};
@@ -1701,6 +1739,7 @@ int main(int argc, char* argv[]) {
         SDL_RenderPresent(renderer);
     }
 
+    achievements.save();
     audio.shutdown();
     if (controller) {
         SDL_GameControllerClose(controller);
