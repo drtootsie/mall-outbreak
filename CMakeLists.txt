@@ -137,6 +137,7 @@ if(BUILD_TESTING AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${SDL2_INCLUDE_DIRS}
     )
+    target_compile_definitions(mall_outbreak_audio_menus_polish_tests PRIVATE SDL_MAIN_HANDLED)
     if(TARGET SDL2::SDL2)
         target_link_libraries(mall_outbreak_audio_menus_polish_tests PRIVATE SDL2::SDL2)
     else()
